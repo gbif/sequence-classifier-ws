@@ -100,4 +100,12 @@ Tests live in `test/`. Each `test()` block covers exactly one ranking rule. **Ad
 
 Current rules under test:
 - `pickBestMatch`: identity desc, qcovs desc tiebreaker; topN limit
+- `pickBestMatch` consensus rule: a tie spanning several species demotes to their common family
+  (or genus), clearing the ranks below it. At MiFish 12S length (~143 bp) 19 flatfish species in
+  12 genera tie at exactly 100%, so taking `topMatches[0]` assigned an arbitrary species — see
+  gbif/gbif-dna#19. Two traps: empty intermediate ranks (MIDORI leaves kingdom–order blank) must
+  be skipped rather than read as disagreement, or everything collapses to Eukaryota; and
+  `TIE_IDENTITY_WINDOW` must stay above zero because real ASVs match at 97.5–100%, not exactly.
+  The full rationale, with measurements, is in `seq-taxonomy`'s CLAUDE.md — keep the two
+  `pickBestMatch.mjs` files in step, they are byte-identical.
 - `assignTaxonomyToOccurrence`: null on empty/invalid sequences; highest-identity sequence wins across multiple sequences; invalid sequences excluded before querying
