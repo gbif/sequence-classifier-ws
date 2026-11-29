@@ -150,6 +150,13 @@ function compileClassification(bestMatches, occurrence) {
   const cls = {
     scientificName: best.scientificName,
     taxonRank:      best.taxonRank,
+    // Machine-readable match quality for the selected sequence. The same figures
+    // appear in `remarks`, but only as prose, so a consumer that needs to
+    // threshold on match quality (or index it) cannot reach them there.
+    identity:       best.identity,
+    // qcovs is -1 when the query length was unavailable; report that as unknown
+    // rather than as very low coverage, which a numeric filter would accept.
+    qcovs:          best.qcovs >= 0 ? best.qcovs : null,
   };
 
   for (const rank of ['kingdom', 'phylum', 'class', 'order', 'family', 'genus', 'species']) {
@@ -182,6 +189,9 @@ function compileClassification(bestMatches, occurrence) {
  * @typedef {object} DnaClassification
  * @property {string}      scientificName  - Name at the identified rank, for taxon matching.
  * @property {string}      taxonRank       - Rank of scientificName (e.g. "SPECIES", "GENUS").
+ * @property {number}      identity        - Percent identity of the selected match, e.g. 99.4.
+ * @property {number|null} qcovs           - Percent of the query covered by the selected
+ *                                           alignment, e.g. 89.5; null when not determinable.
  * @property {string}      [kingdom]
  * @property {string}      [phylum]
  * @property {string}      [class]

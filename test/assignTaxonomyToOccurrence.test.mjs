@@ -114,3 +114,38 @@ test('invalid sequences are excluded before querying', async () => {
   await assignTaxonomyToOccurrence(occ, trackingSearch);
   assert.deepEqual(queriedIds, ['seq2']);
 });
+
+// ── Match quality is returned as numbers, not only as prose in remarks ────────
+
+test('identity and qcovs are returned as numbers from the selected match', async () => {
+  const occ = occurrence([{ nucleotideSequenceID: 'seq1', sequence: 'ACGT' }]);
+  const result = await assignTaxonomyToOccurrence(occ, mockSearch({
+    seq1: [match({ identity: 99.4, qcovs: 89.5 })],
+  }));
+  assert.equal(result.identity, 99.4);
+  assert.equal(result.qcovs, 89.5);
+  assert.equal(typeof result.identity, 'number');
+  assert.equal(typeof result.qcovs, 'number');
+});
+
+test('identity and qcovs come from the selected sequence, not another one', async () => {
+  const occ = occurrence([
+    { nucleotideSequenceID: 'seq1', sequence: 'ACGT' },
+    { nucleotideSequenceID: 'seq2', sequence: 'TTTT' },
+  ]);
+  const result = await assignTaxonomyToOccurrence(occ, mockSearch({
+    seq1: [match({ identity: 95,   qcovs: 100 })],
+    seq2: [match({ identity: 99.8, qcovs: 72.5 })],
+  }));
+  assert.equal(result.identity, 99.8);
+  assert.equal(result.qcovs, 72.5);
+});
+
+test('qcovs is null when the query length was unavailable', async () => {
+  const occ = occurrence([{ nucleotideSequenceID: 'seq1', sequence: 'ACGT' }]);
+  const result = await assignTaxonomyToOccurrence(occ, mockSearch({
+    seq1: [match({ identity: 100, qcovs: -1 })],
+  }));
+  assert.equal(result.qcovs, null);
+  assert.equal(result.identity, 100);
+});

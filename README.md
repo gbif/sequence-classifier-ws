@@ -119,6 +119,8 @@ coverage, and which one the classification came from:
 {
   "scientificName": "Cortinarius cesarioanus A. R. Nilsen & Orlovich, 2021",
   "taxonRank": "species",
+  "identity": 100,
+  "qcovs": 100,
   "kingdom": "Fungi",
   "phylum": "Basidiomycota",
   "class": "Agaricomycetes",
@@ -147,6 +149,8 @@ One entry per input occurrence, in input order:
     "classification": {
       "scientificName": "Cortinarius cesarioanus A. R. Nilsen & Orlovich, 2021",
       "taxonRank": "species",
+      "identity": 100,
+      "qcovs": 100,
       "kingdom": "Fungi",
       "phylum": "Basidiomycota",
       "class": "Agaricomycetes",

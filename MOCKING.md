@@ -125,7 +125,9 @@ gives `413` with `{"error":"Request body too large","limit":10485760}`.
 
 **5. `remarks` is free text, not structured.** It records which sequences matched, at what
 identity and coverage, and which one the classification came from — useful to display or log,
-but do not parse it. Example:
+but do not parse it. The selected match's figures are also returned as numbers in `identity`
+and `qcovs` — threshold on those, never on the prose. `qcovs` is `null` when the query length
+was unavailable. Example:
 
 ```
 2 sequence(s) matched; selected highest identity (100%) from boldistilled coi
