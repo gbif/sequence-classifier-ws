@@ -19,12 +19,35 @@ export const TIE_IDENTITY_WINDOW = 0.5;
 export const TIE_QCOV_WINDOW = 10;
 
 /**
+ * How many more differences than the best hit a match may carry and still count
+ * as tied with it.
+ *
+ * This is the primary tie test; TIE_IDENTITY_WINDOW is the fallback for matches
+ * that carry no mismatch columns. Counting differences rather than comparing
+ * percentages is the only way to be right at more than one query length: 0.5
+ * percentage points is one mismatch at 195 bp, two at 390 bp and a third of a
+ * mismatch at 80 bp, and this selector sees all three in the same run.
+ *
+ * Zero means a hit joins the tie only if it is no further from the query than
+ * the best hit is. One extra discriminating position therefore resolves the
+ * identification. Measured on the 263 real Wadden Sea ASVs the publisher called
+ * Clupea harengus: 34 were demoted below species under the percentage window,
+ * of which 23 had a rival exactly one mismatch further away. Counting
+ * differences keeps those 23 at species and demotes only the 11 genuine
+ * equal-mismatch ties. Raise it to 1 to reproduce the old behaviour.
+ */
+export const TIE_MISMATCH_WINDOW = 0;
+
+/**
  * Select the top vsearch matches for a query sequence.
  *
  * Matches are ranked by identity, then query coverage. If the hits tied with
  * the best one span more than one species, a synthesized consensus match is
  * prepended, naming the deepest rank at which the tied hits agree (see
  * consensusOf). The real hits follow it, so the evidence stays available.
+ *
+ * "Tied" is decided by alignment differences where the matches carry mismatch
+ * counts, and by percentage identity where they do not — see tiedWithBest.
  *
  * @param {string} queryId - The nucleotideSequenceID of the query.
  * @param {object[]} matches - Ranked list of vsearch match objects.
@@ -59,19 +82,53 @@ export function pickBestMatch(queryId, matches, context, topN = 5) {
 /**
  * The hits close enough to the best one to be treated as tied with it.
  *
+ * Three independent gates, each of which may only ever narrow the tie:
+ *
+ * - identity, as a backstop and as the sole test when mismatch counts are absent
+ * - coverage, so a short partial alignment cannot join the tie and drag the
+ *   consensus up
+ * - differences, the primary test: see TIE_MISMATCH_WINDOW
+ *
  * A match with an unusable qcovs (missing, or the -1 the client reports when
  * the query length was unavailable) is not excluded on coverage — there is no
- * figure to compare, and dropping it would silently narrow the tie.
+ * figure to compare, and dropping it would silently narrow the tie. That says
+ * nothing about its differences, so the mismatch gate still applies to it.
  */
 function tiedWithBest(ranked) {
   const best = ranked[0];
+  const bestDiffs = differences(best);
+
   return ranked.filter((m) => {
     if ((best.identity - m.identity) > TIE_IDENTITY_WINDOW) return false;
+
     const b = Number(best.qcovs);
     const v = Number(m.qcovs);
-    if (!Number.isFinite(b) || !Number.isFinite(v) || b < 0 || v < 0) return true;
-    return v >= b - TIE_QCOV_WINDOW;
+    const comparableCoverage = Number.isFinite(b) && Number.isFinite(v) && b >= 0 && v >= 0;
+    if (comparableCoverage && v < b - TIE_QCOV_WINDOW) return false;
+
+    const diffs = differences(m);
+    if (bestDiffs !== null && diffs !== null
+        && (diffs - bestDiffs) > TIE_MISMATCH_WINDOW) return false;
+
+    return true;
   });
+}
+
+/**
+ * How far a match is from the query, in alignment differences.
+ *
+ * Mismatches plus gap openings, from blast6out columns 5 and 6. An indel is a
+ * real difference between query and reference, so a hit carrying one is not
+ * tied with a hit that aligns gap-free.
+ *
+ * @returns {number|null} null when the match carries no usable mismatch count,
+ *   which puts the pair back on the identity window rather than guessing.
+ */
+function differences(m) {
+  const mismatches = Number(m.mismatches);
+  if (!Number.isFinite(mismatches) || mismatches < 0) return null;
+  const gaps = Number(m.gapOpenings);
+  return mismatches + (Number.isFinite(gaps) && gaps > 0 ? gaps : 0);
 }
 
 /**

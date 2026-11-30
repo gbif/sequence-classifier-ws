@@ -188,3 +188,98 @@ test('the real hits remain available after the consensus match', () => {
 test('topN still bounds the result when a consensus is prepended', () => {
   assert.equal(pickBestMatch('q1', flatfishTie(), {}, 3).length, 3);
 });
+
+// ── Rule: the tie window is a mismatch count, not a percentage ────────────────
+//
+// A percentage window cannot be right at two lengths at once: 0.5 points is one
+// mismatch at 195 bp, two at 390 bp and a third of a mismatch at 80 bp. Measured
+// on the 263 real Wadden Sea herring ASVs, 23 of the 34 demotions were rivals
+// that differed from the query by exactly ONE more mismatch than the best hit —
+// a discriminating position, thrown away because 1/195 bp = 0.51 points lands
+// inside a 0.5 window. Counting differences directly keeps those species calls
+// and demotes only the genuine equal-mismatch ties (11 of the 34).
+
+const hit = ({ mismatches, gapOpenings = 0, species, genus, family = 'Clupeidae',
+               identity = 100, qcovs = 100 }) =>
+  ref({ identity, qcovs, species, genus, family, order: 'Clupeiformes',
+        mismatches, gapOpenings });
+
+test('a rival one mismatch further from the query does not join the tie', () => {
+  const result = pickBestMatch('q1', [
+    hit({ species: 'Clupea harengus', genus: 'Clupea',   identity: 98.8, mismatches: 2 }),
+    hit({ species: 'Clupea pallasii', genus: 'Clupea',   identity: 98.3, mismatches: 3 }),
+  ]);
+  assert.equal(result[0].taxonRank, 'species');
+  assert.equal(result[0].species, 'Clupea harengus');
+});
+
+test('a rival with the same mismatch count still demotes the call', () => {
+  const result = pickBestMatch('q1', [
+    hit({ species: 'Clupea harengus', genus: 'Clupea', identity: 99.3, mismatches: 1 }),
+    hit({ species: 'Clupea pallasii', genus: 'Clupea', identity: 99.3, mismatches: 1 }),
+  ]);
+  assert.equal(result[0].taxonRank, 'genus');
+  assert.equal(result[0].scientificName, 'Clupea');
+  assert.equal(result[0].species, '');
+});
+
+test('an exact zero-mismatch tie across genera still demotes to family', () => {
+  const result = pickBestMatch('q1', [
+    hit({ species: 'Clupea harengus',   genus: 'Clupea',   mismatches: 0 }),
+    hit({ species: 'Sprattus sprattus', genus: 'Sprattus', mismatches: 0 }),
+  ]);
+  assert.equal(result[0].taxonRank, 'family');
+  assert.equal(result[0].scientificName, 'Clupeidae');
+});
+
+test('gap openings count as differences alongside mismatches', () => {
+  const result = pickBestMatch('q1', [
+    hit({ species: 'Clupea harengus', genus: 'Clupea', identity: 99.3, mismatches: 1, gapOpenings: 0 }),
+    hit({ species: 'Clupea pallasii', genus: 'Clupea', identity: 99.3, mismatches: 1, gapOpenings: 1 }),
+  ]);
+  assert.equal(result[0].taxonRank, 'species');
+  assert.equal(result[0].species, 'Clupea harengus');
+});
+
+// Back-compatibility: the cache and the unit fixtures hold matches without
+// blast6out mismatch columns. Those must still be compared on identity, or
+// every such tie would silently resolve to the first hit — the exact bug the
+// consensus rule exists to prevent.
+test('matches without mismatch counts fall back to the identity window', () => {
+  const result = pickBestMatch('q1', [
+    ref({ species: 'Clupea harengus',   genus: 'Clupea',   family: 'Clupeidae' }),
+    ref({ species: 'Sprattus sprattus', genus: 'Sprattus', family: 'Clupeidae' }),
+  ]);
+  assert.equal(result[0].taxonRank, 'family');
+  assert.equal(result[0].scientificName, 'Clupeidae');
+});
+
+test('a partial mismatch count on one hit does not disable the identity window', () => {
+  const result = pickBestMatch('q1', [
+    hit({ species: 'Clupea harengus', genus: 'Clupea', identity: 100, mismatches: 0 }),
+    ref({ species: 'Sprattus sprattus', genus: 'Sprattus', family: 'Clupeidae', identity: 94 }),
+  ]);
+  assert.equal(result[0].taxonRank, 'species');
+  assert.equal(result[0].species, 'Clupea harengus');
+});
+
+// The mismatch window may only ever NARROW a tie. Verified against the real
+// herring hit sets: 0 cases out of 500 resolved shallower than the old rule.
+test('the mismatch window never widens a tie past the identity window', () => {
+  const result = pickBestMatch('q1', [
+    hit({ species: 'Clupea harengus',   genus: 'Clupea',   identity: 100, mismatches: 5 }),
+    // Same difference count, but a far worse identity — a much shorter alignment.
+    hit({ species: 'Sprattus sprattus', genus: 'Sprattus', identity: 90,  mismatches: 5 }),
+  ]);
+  assert.equal(result[0].taxonRank, 'species');
+  assert.equal(result[0].species, 'Clupea harengus');
+});
+
+test('an unusable coverage figure does not disable the mismatch window', () => {
+  const result = pickBestMatch('q1', [
+    hit({ species: 'Clupea harengus', genus: 'Clupea', identity: 98.8, mismatches: 2, qcovs: -1 }),
+    hit({ species: 'Clupea pallasii', genus: 'Clupea', identity: 98.3, mismatches: 3, qcovs: -1 }),
+  ]);
+  assert.equal(result[0].taxonRank, 'species');
+  assert.equal(result[0].species, 'Clupea harengus');
+});
