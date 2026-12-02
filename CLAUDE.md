@@ -113,6 +113,22 @@ Also under test: `vsearchClient` (chunking, concurrency cap, retry rules) and `m
 
 Current rules under test:
 - `pickBestMatch`: identity desc, qcovs desc tiebreaker; topN limit
+- `pickBestMatch` consensus rule: a tie spanning several species demotes to their common family
+  (or genus), clearing the ranks below it. At MiFish 12S length (~143 bp) 19 flatfish species in
+  12 genera tie at exactly 100%, so taking `topMatches[0]` assigned an arbitrary species — see
+  gbif/gbif-dna#19. Two traps: empty intermediate ranks (MIDORI leaves kingdom–order blank) must
+  be skipped rather than read as disagreement, or everything collapses to Eukaryota; and the
+  identity window must stay above zero, because it is the fallback for matches carrying no
+  mismatch columns and real ASVs match at 97.5–100%, not exactly.
+- `pickBestMatch` mismatch tie window: `TIE_MISMATCH_WINDOW` (0) is the primary tie test — a
+  hit joins the tie only if it is no further from the query, in mismatches plus gap openings,
+  than the best hit is. A percentage window cannot be right at two query lengths at once (0.5
+  points is one mismatch at 195 bp, a third of one at 80 bp), and one discriminating position
+  should resolve an identification. Measured on 263 real Wadden Sea herring ASVs: demotions
+  below species fall from 34 to 11, all 23 of the recovered calls being rivals exactly one
+  mismatch further away. Setting the window to 1 reproduces the percentage rule exactly.
+  The full rationale, with measurements, is in `seq-taxonomy`'s CLAUDE.md — keep the two
+  `pickBestMatch.mjs` files in step, they are byte-identical.
 - `assignTaxonomyToOccurrence`: null on empty/invalid sequences; highest-identity sequence wins across multiple sequences; invalid sequences and unusable IDs excluded before querying
 
 ## Tests against a deployed service
