@@ -164,6 +164,13 @@ function compileClassification(bestMatches, occurrence) {
   const cls = {
     scientificName: best.scientificName,
     taxonRank:      best.taxonRank,
+    // Machine-readable match quality for the selected sequence. The same figures
+    // appear in `remarks`, but only as prose, so a consumer that needs to
+    // threshold on match quality (or index it) cannot reach them there.
+    identity:       best.identity,
+    // qcovs is -1 when the query length was unavailable; report that as unknown
+    // rather than as very low coverage, which a numeric filter would accept.
+    qcovs:          best.qcovs >= 0 ? best.qcovs : null,
   };
 
   for (const rank of ['kingdom', 'phylum', 'class', 'order', 'family', 'genus', 'species']) {
@@ -195,7 +202,11 @@ function compileClassification(bestMatches, occurrence) {
 /**
  * @typedef {object} DnaClassification
  * @property {string}      scientificName  - Name at the identified rank, for taxon matching.
- * @property {string}      taxonRank       - Rank of scientificName (e.g. "SPECIES", "GENUS").
+ * @property {string}      taxonRank       - Rank of scientificName, as the reference headers
+ *                                           carry it (lowercase: "species", "genus").
+ * @property {number}      identity        - Percent identity of the selected match, e.g. 99.4.
+ * @property {number|null} qcovs           - Percent of the query covered by the selected
+ *                                           alignment, e.g. 89.5; null when not determinable.
  * @property {string}      [kingdom]
  * @property {string}      [phylum]
  * @property {string}      [class]
@@ -205,4 +216,12 @@ function compileClassification(bestMatches, occurrence) {
  * @property {string}      [species]
  * @property {string}      remarks         - Provenance: which sequences, references, identity scores,
  *                                           and reconciliation rules led to this classification.
+ *
+ * identity and qcovs describe the ALIGNMENT, not confidence in the name. When
+ * pickBestMatch demotes a cross-species tie, scientificName and taxonRank carry
+ * the consensus rank while identity and qcovs stay those of the best hit — so a
+ * record can read taxonRank "genus" at identity 100. That is not a 100%
+ * confident species call; it is a perfect alignment to several species at once.
+ * Threshold on identity to judge match quality, never identification depth: for
+ * that, read taxonRank (and tiedSpeciesCount on the match, where present).
  */

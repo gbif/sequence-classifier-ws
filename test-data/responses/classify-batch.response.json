@@ -4,6 +4,8 @@
     "classification": {
       "scientificName": "Camponotus repens",
       "taxonRank": "species",
+      "identity": 100,
+      "qcovs": 100,
       "kingdom": "Animalia",
       "phylum": "Arthropoda",
       "class": "Insecta",
@@ -19,6 +21,8 @@
     "classification": {
       "scientificName": "Camponotus",
       "taxonRank": "genus",
+      "identity": 99.8,
+      "qcovs": 100,
       "kingdom": "Animalia",
       "phylum": "Arthropoda",
       "class": "Insecta",
