@@ -85,7 +85,7 @@ yunikorn:
 # matches: the weekly Spark batch job fills it, and the service never searches.
 # Valid values: hbase, dragonfly, none. 'none' classifies nothing — it exists
 # for exercising the HTTP layer, and is not a deployable setting.
-cache: dragonfly
+cache: hbase
 
 #Configuration for hbase cache
 hbase: 
