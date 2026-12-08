@@ -2,7 +2,9 @@
 
 For developing against this service before it is deployed. Everything in
 `test-data/responses/` was captured from a **real run** on 2026-10-14 against the live
-proxy and the GBIF test vsearch cluster — the classifications are genuine, not invented.
+service and the GBIF test vsearch cluster — the classifications are genuine, not
+invented. (That run still searched vsearch live; the service now reads precomputed
+matches instead, which changes nothing about the request or response shape.)
 
 | File | What it is |
 |---|---|
@@ -53,7 +55,7 @@ server.setDispatcher(new Dispatcher() {
     if (path.startsWith("/health")) {
       return new MockResponse().setResponseCode(200)
           .setHeader("Content-Type", "application/json")
-          .setBody("{\"status\":\"ok\",\"vsearch\":\"ok\",\"cache\":\"ok\"}");
+          .setBody("{\"status\":\"ok\",\"cache\":\"ok\"}");
     }
     if (path.startsWith("/occurrence/classify/batch")) {
       // echo one entry per input gbifID; use the fixture for known ids, null otherwise
@@ -102,11 +104,15 @@ of which needs `nucleotideSequenceID` and `sequence`, and may carry `invalid: tr
 
 ## Five things that will catch you out
 
-**1. `classification` is `null` whenever nothing was assigned.** Three different situations all
+**1. `classification` is `null` whenever nothing was assigned.** Four different situations all
 produce it, and the response does not distinguish them:
 - the occurrence had no sequences (`999000001` in the fixture)
 - every sequence was flagged `invalid: true` (`999000002`)
 - the sequences were searched and simply did not match (`1413810076` — a real non-match)
+- **the sequences have not been searched yet.** Matches are computed by a weekly batch
+  job, so a sequence published since the last run has no entry. Retrying will not help;
+  it is annotated after the next run. A client cannot tell this case from a genuine
+  non-match, and should not treat `null` as "this sequence has no taxonomy".
 
 **2. Rank keys are OMITTED, not null or empty.** A species-level result has `species`; a
 genus-level result has **no `species` key at all**. Compare `1413807310` (species) with
@@ -136,19 +142,21 @@ was unavailable. Example:
 
 ## Also worth knowing
 
-- **Sequences are deduplicated across the whole batch** before vsearch is called, so a variant
-  shared by many occurrences costs one lookup. Larger batches are cheaper per occurrence.
-- **Results are cached** by `nucleotideSequenceID`, so a repeated batch returns quickly.
+- **Sequence ids are deduplicated across the whole batch**, so a variant shared by many
+  occurrences costs one lookup. Larger batches are cheaper per occurrence.
+- **Every request is a key-value read** of precomputed matches, so latency is flat in the
+  number of distinct sequences, and a repeated batch is no faster than the first.
 - **An empty array is valid** and returns `200 []`.
 - **Body limit is 10 MB** for JSON.
-- `504` means vsearch timed out, `502` means it was unreachable — both upstream, both worth a
-  retry. These two are transcribed from `index.mjs`, not reproduced live.
-- `GET /health` returns `200` with `{status, vsearch, cache}` while vsearch is reachable
-  (`status: "degraded"` if only the cache is down), or `503` if vsearch is down. Useful as a
-  readiness gate in tests.
+- `504` means the match store timed out, `502` means it was unreachable — both worth a
+  retry. **Neither is ever reported as `classification: null`**: a store outage must not
+  look like "nothing matched". These two are transcribed from `index.mjs`, not reproduced
+  live.
+- `GET /health` returns `200` with `{status, cache}` while the store answers, `503` when
+  it does not. Useful as a readiness gate in tests.
 
 ## Caveat
 
 The service is **not deployed**. Assignments come from the reference library current on
-2026-10-14 and will change as the library is rebuilt — treat the *shape* as the contract and the
-*names* as illustrative.
+2026-10-14 and will change as the library is rebuilt, and as the batch job reruns — treat
+the *shape* as the contract and the *names* as illustrative.

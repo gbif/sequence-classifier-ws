@@ -35,7 +35,7 @@ service:
 nodeSelector: 
 
 # Probe settings
-# The service itself starts in seconds; vsearch readiness is covered by the
+# The service itself starts in seconds; cache readiness is covered by the
 # readiness probe, not by delaying startup.
 startup:
   failureThreshold: 30
@@ -53,19 +53,20 @@ readiness:
   timeoutSeconds: 5
 
 # Must exceed shutdownTimeoutMs.
-terminationGracePeriodSeconds: 165
+terminationGracePeriodSeconds: 30
 
 # Node affinity
 nodeAffinity:
 
-# Pod anti affinity
+# Pod anti affinity. Spread the replicas over nodes; there is no vsearch
+# deployment to keep away from any more.
 podAntiAffinity:
   preferredDuringSchedulingIgnoredDuringExecution:
     - weight: 100
       podAffinityTerm:
         labelSelector:
           matchLabels:
-            app.kubernetes.io/name: vsearch
+            app.kubernetes.io/name: sequence-classifier
         topologyKey: kubernetes.io/hostname
 
 
@@ -80,9 +81,11 @@ yunikorn:
   # Queue to place the pods in
   queue: "root.namespace"
 
-# Cache type
-# Valid values: none, hbase, dragonfly
-cache: none
+# Where the precomputed matches are read from. This is the only source of
+# matches: the weekly Spark batch job fills it, and the service never searches.
+# Valid values: hbase, dragonfly, none. 'none' classifies nothing — it exists
+# for exercising the HTTP layer, and is not a deployable setting.
+cache: dragonfly
 
 #Configuration for hbase cache
 hbase: 
@@ -95,35 +98,19 @@ dragonfly:
   url:
   port:
 
-#Configuration for the vsearch instance. Full URL of the batch endpoint,
-#including scheme and path.
-vsearch:
-  url: "http://vsearch:8000/search/batch"
-  # Per-request timeout, ms. Timeouts are not retried, so allow for a request
-  # waiting behind others on a busy replica.
-  timeoutMs: 120000
-  # Sequences per vsearch request. Throughput per replica barely changes with
-  # batch size (measured 25-200), so keep requests small for latency.
-  batchSize: 25
-  # vsearch requests in flight per pod. Each vsearch replica serves one
-  # request at a time, and the Service spreads connections randomly, so use
-  # about twice the number of vsearch replicas to keep all of them busy.
-  concurrency: 4
-  # Extra attempts per request failing with a network error or 5xx
-  # (timeouts are not retried)
-  retries: 2
-
 #Name of the table for the cache
 dbName: sequenceCache
 
-#Version of the reference database (.udb) and vsearch parameters. Part of every
-#cache key: bump it whenever either changes, or stale results are served.
+#Version of the reference database (.udb) and vsearch parameters the batch job
+#ran with. Part of every cache key: bump it whenever either changes, or stale
+#results are served.
 referenceDbVersion: ""
 
-#Hits kept per sequence in the cache
-cacheTopN: 10
-#Timeout per cache round-trip, ms
+#Timeout per cache round-trip, ms. Exceeding it fails the request with 504 —
+#there is nothing to fall back to.
 cacheTimeoutMs: 1000
 
-#How long a pod waits for in-flight requests on shutdown, ms
-shutdownTimeoutMs: 150000
+#How long a pod waits for in-flight requests on shutdown, ms. A request is a
+#cache read now, so seconds are enough; it used to have to outlast a vsearch
+#search.
+shutdownTimeoutMs: 15000

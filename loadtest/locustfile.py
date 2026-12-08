@@ -1,17 +1,19 @@
 """
-Load test: concurrent clients mixing cached and new sequences.
+Load test: concurrent clients reading precomputed matches.
 
     locust -f loadtest/locustfile.py --host http://c6n11.gbif-test.org:31300 \
            -u 5 -r 1 -t 5m --headless
 
 Watch the two request names separately:
-  [warm] occurrences whose sequences are already cached — should stay fast
-         under load.
-  [cold] occurrences with fresh sequence IDs, so vsearch really searches them —
-         bounded by vsearch capacity (~6 seq/s per replica).
+  [known]   occurrences whose sequences are in the match store — the real
+            indexing workload.
+  [unknown] occurrences with ids the store does not hold, which is what a
+            dataset published since the last batch run looks like. These should
+            be no slower, and must come back 200 with null classifications
+            rather than as errors.
 
-Every cold request is real vsearch work, so keep -u small against the shared
-test vsearch. Tune the mix with WARM_BATCH, COLD_BATCH and COLD_WEIGHT.
+Every request is a key-value read, so this loads the store and the service, not
+a search server. Tune the mix with KNOWN_BATCH, UNKNOWN_BATCH and UNKNOWN_WEIGHT.
 """
 
 import os
@@ -22,10 +24,10 @@ from locust import HttpUser, between, task
 from common import BATCH_PATH, load_occurrences, new_run_id, with_fresh_ids
 
 OCCURRENCES = load_occurrences()
-WARM_BATCH = int(os.environ.get("WARM_BATCH", "20"))
-COLD_BATCH = int(os.environ.get("COLD_BATCH", "5"))
-COLD_WEIGHT = int(os.environ.get("COLD_WEIGHT", "1"))
-TIMEOUT_S = float(os.environ.get("REQUEST_TIMEOUT_S", "300"))
+KNOWN_BATCH = int(os.environ.get("KNOWN_BATCH", "20"))
+UNKNOWN_BATCH = int(os.environ.get("UNKNOWN_BATCH", "20"))
+UNKNOWN_WEIGHT = int(os.environ.get("UNKNOWN_WEIGHT", "1"))
+TIMEOUT_S = float(os.environ.get("REQUEST_TIMEOUT_S", "60"))
 
 
 class PipelineClient(HttpUser):
@@ -44,11 +46,10 @@ class PipelineClient(HttpUser):
                 res.failure("per-occurrence error in response")
 
     @task(4)
-    def warm(self):
-        # Original IDs: cached after the first time any client sends them.
-        self.post_batch(random.sample(OCCURRENCES, WARM_BATCH), f"{BATCH_PATH} [warm]")
+    def known(self):
+        self.post_batch(random.sample(OCCURRENCES, KNOWN_BATCH), f"{BATCH_PATH} [known]")
 
-    @task(COLD_WEIGHT)
-    def cold(self):
-        sample = random.sample(OCCURRENCES, COLD_BATCH)
-        self.post_batch(with_fresh_ids(sample, new_run_id()), f"{BATCH_PATH} [cold]")
+    @task(UNKNOWN_WEIGHT)
+    def unknown(self):
+        sample = random.sample(OCCURRENCES, UNKNOWN_BATCH)
+        self.post_batch(with_fresh_ids(sample, new_run_id()), f"{BATCH_PATH} [unknown]")

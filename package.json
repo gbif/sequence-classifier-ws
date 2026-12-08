@@ -1,8 +1,8 @@
 {
-  "name": "vsearch-proxy",
+  "name": "sequence-classifier-ws",
   "version": "1.0.0",
   "type": "module",
-  "description": "Express proxy for the vsearch batch search server with 23-field FASTA header parsing",
+  "description": "Taxonomic classification of GBIF DNA sequences from precomputed matches held in the cache",
   "main": "index.mjs",
   "scripts": {
     "start": "node --env-file-if-exists=.env index.mjs",
@@ -10,10 +10,8 @@
   },
   "dependencies": {
     "express": "^4.18.2",
-    "p-queue": "^10.0.0",
     "redis": "^4.7.0",
-    "thrift": "^0.17.0",
-    "undici": "^8.12.4"
+    "thrift": "^0.17.0"
   },
   "engines": {
     "node": ">=18"

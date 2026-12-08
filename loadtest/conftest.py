@@ -16,15 +16,9 @@ def base_url():
 
 
 @pytest.fixture(scope="session")
-def old_url():
-    """Previous version, for the comparison test. Skipped when unset."""
-    return env_url("OLD_CLASSIFIER_URL")
-
-
-@pytest.fixture(scope="session")
 def request_timeout():
-    # A cold batch takes roughly (new sequences / vsearch seq/s) seconds.
-    return float(os.environ.get("REQUEST_TIMEOUT_S", "900"))
+    # Every request is a key-value read, so this only has to cover the network.
+    return float(os.environ.get("REQUEST_TIMEOUT_S", "60"))
 
 
 @pytest.fixture(scope="session")

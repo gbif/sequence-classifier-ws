@@ -43,12 +43,6 @@ const getMany = async (namespace, ids) => {
   });
 };
 
-// entries: [id, value][]
-const setMany = async (namespace, entries) => {
-  if (entries.length === 0) return;
-  await client.mSet(entries.map(([id, value]) => [key(namespace, id), JSON.stringify(value)]));
-};
-
 const disconnect = () => client.quit();
 
-module.exports = { getMany, setMany, disconnect, ready };
+module.exports = { getMany, disconnect, ready };

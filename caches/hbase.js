@@ -1,10 +1,12 @@
 const config = require('./config').HBASE;
 const thrift = require('thrift'),
-  HBase = require('./gen-nodejs/HBase.js'),
-  HBaseTypes = require('./gen-nodejs/Hbase_types.js');
+  HBase = require('./gen-nodejs/HBase.js');
 
+// Read-only: the batch job writes this table, the service only reads it.
 // Each namespace is its own column in the 'ref' family, so results for
-// different reference DB versions can sit side by side in one row.
+// different reference DB versions can sit side by side in one row. A row key is
+// a nucleotideSequenceID (or a reference id, under the ':ref' namespace) and the
+// cell value is the JSON-encoded entry — see matchCache.mjs for its shape.
 const column = namespace => `ref:${namespace}`;
 
 const where = `hbase ${config.host}:${config.port}/${config.tableName}`;
@@ -84,17 +86,6 @@ const getMany = async (namespace, ids) => {
   });
 };
 
-// entries: [id, value][]
-const setMany = async (namespace, entries) => {
-  if (entries.length === 0) return;
-  const col = column(namespace);
-  const batches = entries.map(([id, value]) => new HBaseTypes.BatchMutation({
-    row: id,
-    mutations: [new HBaseTypes.Mutation({ column: col, value: JSON.stringify(value) })],
-  }));
-  await call('mutateRows', config.tableName, batches, null);
-};
-
 const disconnect = () => {
   shuttingDown = true;
   clearTimeout(reconnectTimer);
@@ -102,4 +93,4 @@ const disconnect = () => {
 };
 
 connect();
-module.exports = { getMany, setMany, disconnect, ready };
+module.exports = { getMany, disconnect, ready };

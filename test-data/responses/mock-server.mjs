@@ -25,7 +25,7 @@ createServer((req, res) => {
   };
 
   if (req.method === 'GET' && req.url === '/health') {
-    return json(200, { status: 'ok', vsearch: 'ok', cache: 'ok' });
+    return json(200, { status: 'ok', cache: 'ok' });
   }
   if (req.method !== 'POST' || !req.url.startsWith('/occurrence/classify/batch')) {
     return json(404, { error: 'Not found' });

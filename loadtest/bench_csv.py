@@ -4,17 +4,18 @@ Benchmark a deployed classifier with sequences from a CSV file.
 
     python3 loadtest/bench_csv.py sequences.csv --url http://c7p9.gbif-test.org:31300
     python3 loadtest/bench_csv.py sequences.csv --limit 5000 --batch-size 100 --concurrency 8
-    python3 loadtest/bench_csv.py sequences.csv --fresh-ids          # force cold (real vsearch work)
+    python3 loadtest/bench_csv.py sequences.csv --fresh-ids          # force store misses
     python3 loadtest/bench_csv.py sequences.csv --endpoint single    # one occurrence per request
 
 The CSV needs the columns `nucleotidesequenceid` and `sequence` (header names are
 matched case-insensitively). Each sequence is sent as an occurrence with one
 `nucleotideSequence` entry. Only the standard library is used.
 
-Sequences are cached by ID, so a second run with the same IDs measures the warm
-(cached) path. `--fresh-ids` appends a run suffix to every ID so vsearch really
-searches; on the shared test vsearch that runs at roughly 25-40 seq/s, so keep
-`--limit` modest.
+Matches are keyed by ID and the service never searches, so this measures the read
+path. `--fresh-ids` appends a run suffix to every ID, which makes every lookup a
+miss — the shape of a dataset published since the last batch run. Misses come
+back as `classification: null`, so the classified count drops to zero; the
+timings are the point.
 """
 
 import argparse
@@ -44,7 +45,7 @@ def parse_args():
     p.add_argument("--concurrency", type=int, default=4, help="requests in flight (default 4)")
     p.add_argument("--limit", type=int, default=1000, help="sequences to send; 0 = all (default 1000)")
     p.add_argument("--offset", type=int, default=0, help="skip the first N sequences")
-    p.add_argument("--fresh-ids", action="store_true", help="suffix IDs so the cache misses")
+    p.add_argument("--fresh-ids", action="store_true", help="suffix IDs so every lookup misses")
     p.add_argument("--timeout", type=float, default=900, help="per-request timeout in seconds")
     p.add_argument("--out", help="write one CSV row per request (timings, status) to this file")
     return p.parse_args()
@@ -159,7 +160,7 @@ def report(records, wall_s, args, total_sequences):
 
     print("\n== Summary ==")
     print(f"  target       {args.url}{ENDPOINTS[args.endpoint]}")
-    print(f"  mode         {'cold (fresh IDs)' if args.fresh_ids else 'original IDs (warm if already cached)'}")
+    print(f"  mode         {'fresh IDs (every lookup misses)' if args.fresh_ids else 'original IDs'}")
     print(f"  settings     batch-size {args.batch_size if args.endpoint == 'batch' else 1}, "
           f"concurrency {args.concurrency}")
     print(f"  sequences    {done_seqs}/{total_sequences} sent, {ok_seqs} in successful requests, "

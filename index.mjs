@@ -1,8 +1,7 @@
 import express from 'express';
 import { createRequire } from 'module';
 import { pickBestMatch } from './pickBestMatch.mjs';
-import { assignTaxonomyToOccurrence, extractSequences } from './assignTaxonomyToOccurrence.mjs';
-import { createVsearchClient, parseFasta } from './vsearchClient.mjs';
+import { assignTaxonomyToOccurrence, extractSequenceIds } from './assignTaxonomyToOccurrence.mjs';
 import { createMatchCache } from './matchCache.mjs';
 
 const _require = createRequire(import.meta.url);
@@ -18,135 +17,118 @@ const int = (name, fallback) => {
   return Number.isNaN(n) ? fallback : n;
 };
 
-const VSEARCH_URL = process.env.VSEARCH_URL || 'http://127.0.0.1:8000/search/batch';
-const VSEARCH_TIMEOUT_MS = int('VSEARCH_TIMEOUT_MS', 120_000);
 const PORT = process.env.PORT || 3000;
-const SHUTDOWN_TIMEOUT_MS = int('SHUTDOWN_TIMEOUT_MS', 150_000);
+const SHUTDOWN_TIMEOUT_MS = int('SHUTDOWN_TIMEOUT_MS', 15_000);
 
-// One queue per process caps the vsearch requests this pod has in flight,
-// across every endpoint.
-const vsearch = createVsearchClient({
-  url:         VSEARCH_URL,
-  timeoutMs:   VSEARCH_TIMEOUT_MS,
-  batchSize:   int('VSEARCH_BATCH_SIZE', 25),
-  concurrency: int('VSEARCH_CONCURRENCY', 4),
-  retries:     int('VSEARCH_RETRIES', 2),
-  logQueue:    process.env.VSEARCH_QUEUE_LOG === 'true',
-});
-
+// The cache is the only source of matches: it is filled by the weekly Spark
+// batch job, and this service reads from it and never searches.
 const matchCache = createMatchCache({
   cache,
-  search:       seqs => vsearch.search(seqs),
   namespace:    CACHE_CONFIG.namespace,
-  topN:         int('CACHE_TOP_N', 10),
   timeoutMs:    int('CACHE_TIMEOUT_MS', 1000),
   refCacheSize: int('REF_CACHE_SIZE', 500_000),
 });
 
-const vsearchQueryWithCache = fasta => matchCache.query(parseFasta(fasta));
-
-const upstreamError = (res, err, message) => {
-  console.error(`${message}:`, err.message);
+// A failed lookup is an error, never an empty result: answering "no match" on
+// a cache outage would publish a wrong answer for every sequence in the
+// request. 502/504 match what the previous upstream (vsearch) returned, so
+// clients that retry those keep working.
+const cacheError = (res, err) => {
+  console.error('Cache lookup failed:', err.message);
   if (err.name === 'TimeoutError') {
-    return res.status(504).json({ error: 'vsearch server timed out' });
+    return res.status(504).json({ error: 'cache timed out' });
   }
-  return res.status(502).json({ error: message, details: err.message });
+  return res.status(502).json({ error: 'Could not reach the cache', details: err.message });
 };
 
 // ── Express server ───────────────────────────────────────────────────────────
 
 const app = express();
-app.use(express.json({ limit: '10mb' }));                    // for /occurrence/classify
-app.use(express.text({ type: 'text/*', limit: '50mb' }));   // for /search/batch
+app.use(express.json({ limit: '10mb' }));
 
-app.post('/search/batch', async (req, res) => {
-  const outfmt = req.query.outfmt || 'blast6out';
-  if (!['blast6out', 'alnout'].includes(outfmt)) {
-    return res.status(400).json({ error: `Unknown outfmt: ${outfmt}` });
+// ── POST /sequence/matches ───────────────────────────────────────────────────
+//
+// Look up the ranked matches held for a list of nucleotideSequenceIDs. An
+// inspection endpoint — the GBIF pipeline uses /occurrence/classify/batch.
+//
+// Request body: string[] of nucleotideSequenceIDs (application/json).
+//
+// Response (200): { [nucleotideSequenceID]: topMatches[] } — one key per
+//   requested id, up to 5 ranked matches each. [] both for a sequence the
+//   cache does not hold and for one that matched nothing.
+//
+app.post('/sequence/matches', async (req, res) => {
+  const ids = req.body;
+  if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) {
+    return res.status(400).json({ error: 'Request body must be an array of nucleotideSequenceID strings' });
   }
 
-  const body = req.body;
-  if (!body) return res.status(400).json({ error: 'No FASTA body provided' });
-
-  const sequences = parseFasta(body);
-
-  let parsed;
+  let found;
   try {
-    parsed = await vsearch.search(sequences, outfmt);
+    found = await matchCache.lookup([...new Set(ids)]);
   } catch (err) {
-    return upstreamError(res, err, 'Could not reach vsearch server');
+    return cacheError(res, err);
   }
 
-  const result = Object.fromEntries(
-    Object.entries(parsed).map(([queryId, matches]) => [queryId, pickBestMatch(queryId, matches)])
-  );
-  res.json(result);
+  res.json(Object.fromEntries(
+    ids.map(id => [id, pickBestMatch(id, found[id] ?? [])])
+  ));
 });
 
-// ── GET /health ───────────────────────────────────────────────────────────────
+// ── GET /livez, GET /health ──────────────────────────────────────────────────
 
 // Liveness: the process is up and serving. Deliberately checks nothing
-// downstream, so a vsearch or cache outage never gets pods restarted.
+// downstream, so a cache outage never gets pods restarted.
 app.get('/livez', (req, res) => res.json({ status: 'ok' }));
 
-// Readiness. vsearch is required; the cache is optional (lookups fall through
-// to vsearch), so a cache outage reports "degraded" but stays 200 — otherwise
-// one cache outage would take every replica out of the load balancer at once.
+// Readiness. The cache is the only dependency and classifying without it is
+// impossible, so a cache outage takes the pod out of the load balancer.
 //
 // Probes are typically scraped every few seconds, so log on transition rather
-// than on every poll: one line when a dependency starts failing, one when it
+// than on every poll: one line when the cache starts failing, one when it
 // recovers. Null until the first probe, so the first result is always logged.
 let lastHealthStatus = null;
 
 app.get('/health', async (req, res) => {
-  const vsearchHealthUrl = new URL('/health', VSEARCH_URL).href;
+  const cacheState = await Promise.race([
+    cache.getMany(CACHE_CONFIG.namespace, ['__health_check__']),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('timed out')), 3000).unref()),
+  ])
+    .then(() => ({ ok: true }))
+    .catch(err => ({ ok: false, reason: err instanceof Error ? err.message : String(err) }));
 
-  const [vsearchState, cacheState] = await Promise.all([
-    fetch(vsearchHealthUrl, { signal: AbortSignal.timeout(3000) })
-      .then(r => (r.ok ? { ok: true } : { ok: false, reason: `HTTP ${r.status}` }))
-      .catch(err => ({ ok: false, reason: err.message })),
-
-    Promise.race([
-      cache.getMany(CACHE_CONFIG.namespace, ['__health_check__']),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('timed out')), 3000).unref()),
-    ])
-      .then(() => ({ ok: true }))
-      .catch(err => ({ ok: false, reason: err instanceof Error ? err.message : String(err) })),
-  ]);
-
-  const status = !vsearchState.ok ? 'unavailable' : cacheState.ok ? 'ok' : 'degraded';
+  const status = cacheState.ok ? 'ok' : 'unavailable';
 
   if (status !== lastHealthStatus) {
     if (status === 'ok') {
-      console.log(`Health ok — vsearch ${vsearchHealthUrl}, cache ${CACHE_BACKEND}`);
+      console.log(`Health ok — cache ${CACHE_BACKEND}, namespace ${CACHE_CONFIG.namespace}`);
     } else {
-      const failed = [];
-      if (!vsearchState.ok) failed.push(`vsearch ${vsearchHealthUrl}: ${vsearchState.reason}`);
-      if (!cacheState.ok)   failed.push(`cache ${CACHE_BACKEND}: ${cacheState.reason}`);
-      console.error(`Health ${status} — ${failed.join('; ')}`);
+      console.error(`Health unavailable — cache ${CACHE_BACKEND}: ${cacheState.reason}`);
     }
     lastHealthStatus = status;
   }
 
-  res.status(vsearchState.ok ? 200 : 503).json({
+  res.status(cacheState.ok ? 200 : 503).json({
     status,
-    vsearch: vsearchState.ok ? 'ok' : 'error',
     cache: cacheState.ok ? 'ok' : 'error',
   });
 });
 
 // ── POST /occurrence/classify ─────────────────────────────────────────────────
 //
-// Accept a single GBIF occurrence object (JSON), extract its nucleotide
-// sequences, run vsearch for each, and return a DnaClassification that the
-// GBIF pipeline can feed to the taxon-matching service.
+// Accept a single GBIF occurrence object (JSON), look up the matches held for
+// its nucleotide sequences, and return a DnaClassification that the GBIF
+// pipeline can feed to the taxon-matching service.
 //
 // Request body: a GBIF occurrence object (Content-Type: application/json).
 //
 // Response (200):
-//   { scientificName, taxonRank, [kingdom, phylum, class, order, family, genus, species], remarks }
+//   { scientificName, taxonRank, identity, qcovs,
+//     [kingdom, phylum, class, order, family, genus, species], remarks }
 //
-// Response (204): occurrence had no sequences or no matches were found.
+// Response (204): occurrence had no sequences, or none of them has matches in
+//   the cache. A sequence published since the last batch run is not yet in the
+//   cache and is indistinguishable here from one that matched nothing.
 //
 // Response (400): malformed request body.
 //
@@ -158,9 +140,9 @@ app.post('/occurrence/classify', async (req, res) => {
 
   let classification;
   try {
-    classification = await assignTaxonomyToOccurrence(occurrence, vsearchQueryWithCache);
+    classification = await assignTaxonomyToOccurrence(occurrence, ids => matchCache.lookup(ids));
   } catch (err) {
-    return upstreamError(res, err, 'Classification failed');
+    return cacheError(res, err);
   }
 
   if (classification === null) {
@@ -172,9 +154,9 @@ app.post('/occurrence/classify', async (req, res) => {
 
 // ── POST /occurrence/classify/batch ──────────────────────────────────────────
 //
-// Accept an array of GBIF occurrence objects, classify all of them in a single
-// vsearch round-trip by deduplicating sequences across occurrences before
-// querying, then fanning results back to each occurrence.
+// Accept an array of GBIF occurrence objects and classify all of them with a
+// single cache lookup, by deduplicating sequence ids across occurrences before
+// looking them up, then fanning the results back to each occurrence.
 //
 // Request body: occurrence[] (Content-Type: application/json).
 //
@@ -190,35 +172,26 @@ app.post('/occurrence/classify/batch', async (req, res) => {
     return res.status(400).json({ error: 'Request body must be an array of occurrence objects' });
   }
 
-  // Collect unique sequences across all occurrences, using the same filter
+  // Every distinct sequence id in the batch, using the same filter
   // assignTaxonomyToOccurrence applies.
-  const seqMap = {}; // nucleotideSequenceID → sequence string
-  for (const occ of occurrences) {
-    for (const { nucleotideSequenceID, sequence } of extractSequences(occ)) {
-      seqMap[nucleotideSequenceID] ??= sequence;
-    }
+  const ids = [...new Set(occurrences.flatMap(occ => extractSequenceIds(occ)))];
+
+  let matchesById;
+  try {
+    matchesById = await matchCache.lookup(ids);
+  } catch (err) {
+    return cacheError(res, err);
   }
 
-  // One cache lookup and one chunked vsearch search covering all unique sequences.
-  let matchesMap = {};
-  if (Object.keys(seqMap).length > 0) {
-    try {
-      matchesMap = await matchCache.query(seqMap);
-    } catch (err) {
-      return upstreamError(res, err, 'Could not reach vsearch server');
-    }
-  }
+  // Each occurrence resolves from the one lookup above rather than making its
+  // own.
+  const lookupFromBatch = async seqIds =>
+    Object.fromEntries(seqIds.map(id => [id, matchesById[id] ?? []]));
 
-  // For each occurrence, inject a lookup-based searchSequences so
-  // assignTaxonomyToOccurrence resolves from the cached matchesMap.
   const results = await Promise.all(
     occurrences.map(async (occurrence) => {
-      async function searchSequences(fasta) {
-        const ids = Object.keys(parseFasta(fasta));
-        return Object.fromEntries(ids.map(id => [id, matchesMap[id] ?? []]));
-      }
       try {
-        const classification = await assignTaxonomyToOccurrence(occurrence, searchSequences);
+        const classification = await assignTaxonomyToOccurrence(occurrence, lookupFromBatch);
         return { gbifID: occurrence.gbifID ?? null, classification };
       } catch (err) {
         return { gbifID: occurrence.gbifID ?? null, classification: null, error: err.message };
@@ -245,8 +218,9 @@ app.use((err, req, res, next) => {
   return next(err);
 });
 
-// Give the cache a moment to connect so the first requests after startup can
-// use it. Not required: if it is still down, lookups just fall through.
+// Give the cache a moment to connect so the first requests after startup can be
+// answered. Not required: the readiness probe keeps the pod out of the load
+// balancer until the cache responds.
 const cacheReady = await Promise.race([
   cache.ready.then(() => true),
   new Promise(resolve => setTimeout(resolve, 5000, false)),
@@ -254,11 +228,12 @@ const cacheReady = await Promise.race([
 if (!cacheReady) console.warn(`Cache ${CACHE_BACKEND} not connected after 5 s; starting anyway`);
 
 const server = app.listen(PORT, () => {
-  console.log(`vsearch proxy listening on http://localhost:${PORT}`);
-  console.log(`Forwarding to ${VSEARCH_URL}`);
+  console.log(`sequence classifier listening on http://localhost:${PORT}`);
   console.log(`Cache backend: ${CACHE_BACKEND}, namespace ${CACHE_CONFIG.namespace}`);
-  if (CACHE_CONFIG.referenceVersion === 'unversioned' && CACHE_BACKEND !== 'none') {
-    console.warn('REFERENCE_DB_VERSION is not set; cached results will not be invalidated when the reference DB changes');
+  if (CACHE_BACKEND === 'none') {
+    console.warn('CACHE=none: there is no other source of matches, so every occurrence will come back unclassified');
+  } else if (CACHE_CONFIG.referenceVersion === 'unversioned') {
+    console.warn('REFERENCE_DB_VERSION is not set; the cache namespace will not change when the reference DB does');
   }
 });
 
@@ -268,9 +243,8 @@ const shutdown = (signal) => {
     try { await cache.disconnect?.(); } catch {}
     process.exit(0);
   });
-  // Force exit if in-flight requests don't finish in time. Must exceed the
-  // longest request (vsearch timeout × attempts) and stay below the pod's
-  // terminationGracePeriodSeconds.
+  // Force exit if in-flight requests don't finish in time. Must stay below the
+  // pod's terminationGracePeriodSeconds.
   setTimeout(() => {
     console.error('Shutdown timeout exceeded, forcing exit');
     process.exit(1);

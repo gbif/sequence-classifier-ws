@@ -33,8 +33,9 @@ def new_run_id():
 def with_fresh_ids(occurrences, run_id):
     """Copy occurrences with every nucleotideSequenceID suffixed by run_id.
 
-    The service caches by nucleotideSequenceID, so fresh IDs force a real
-    vsearch search for sequences the cache has already seen.
+    Matches are keyed by nucleotideSequenceID and the service never searches,
+    so these ids are guaranteed misses — the same situation as a sequence
+    published since the last batch run.
     """
     fresh = copy.deepcopy(occurrences)
     for occ in fresh:
@@ -42,11 +43,6 @@ def with_fresh_ids(occurrences, run_id):
             if seq.get("nucleotideSequenceID"):
                 seq["nucleotideSequenceID"] = f"{seq['nucleotideSequenceID']}-{run_id}"
     return fresh
-
-
-def strip_run_id(results, run_id):
-    """Undo with_fresh_ids in a response (the IDs appear in `remarks`)."""
-    return json.loads(json.dumps(results).replace(f"-{run_id}", ""))
 
 
 def unique_sequence_count(occurrences):

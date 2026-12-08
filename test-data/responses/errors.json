@@ -30,18 +30,18 @@
     "status": 504,
     "contentType": "application/json",
     "body": {
-      "error": "vsearch server timed out"
+      "error": "cache timed out"
     },
-    "note": "Not reproduced live; from index.mjs."
+    "note": "The match store did not answer within CACHE_TIMEOUT_MS. Not reproduced live; from index.mjs."
   },
   "upstream_unreachable": {
     "status": 502,
     "contentType": "application/json",
     "body": {
-      "error": "Could not reach vsearch server",
+      "error": "Could not reach the cache",
       "details": "<message>"
     },
-    "note": "Not reproduced live; from index.mjs."
+    "note": "The match store errored. Never reported as classification: null. Not reproduced live; from index.mjs."
   },
   "body_too_large": {
     "status": 413,

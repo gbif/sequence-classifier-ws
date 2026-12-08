@@ -1,36 +1,34 @@
 # sequence-classifier-ws
 
-A Node.js web service that classifies DNA sequences taxonomically by querying a [vsearch](https://github.com/torognes/vsearch) search server against a curated reference database.
+A Node.js web service that returns taxonomic classifications for the DNA sequences on a GBIF occurrence record, from matches that have already been computed against a curated reference database.
 
-Given one or more DNA sequences from a GBIF occurrence record, the service returns a ranked list of reference database matches and a compiled taxonomic classification — the best supported identification given all sequences in the occurrence.
+Given one or more DNA sequences from an occurrence, the service returns a ranked list of reference database matches and a compiled taxonomic classification — the best supported identification given all sequences in the occurrence.
+
+## Where the matches come from
+
+**This service does not run [vsearch](https://github.com/torognes/vsearch).** Searching
+is a weekly Spark batch job that runs vsearch over the whole GBIF sequence corpus (13.4M
+sequences, ~492M hit rows) and writes the results to the store this service reads. The
+service never searches and never writes.
+
+Three consequences worth knowing before using it:
+
+- **A miss is a final answer.** A sequence published since the last batch run has no
+  classification yet, and the response does not distinguish that from "searched and
+  matched nothing". Annotation is eventually consistent by design.
+- **A store failure is an error, not an empty result.** Answering "nothing matched" on an
+  outage would publish a wrong answer for every sequence in the request, so a failed
+  lookup returns `502` (or `504` on timeout) instead.
+- **Nothing here is throughput-bound.** A request is a key-value read.
 
 ## Requirements
 
 - Node.js >= 18
-- A vsearch server running in batch search mode (see below)
-- A cache backend: [Dragonfly](https://www.dragonflydb.io/) (default) or Apache HBase
+- A match store holding the batch job's output: [Dragonfly](https://www.dragonflydb.io/)
+  (default) or Apache HBase
 
 ```bash
 npm install
-```
-
-## Starting vsearch
-
-This service requires the GBIF fork of vsearch on the `batch-requests` branch, which adds HTTP server mode:
-
-```bash
-git clone --branch batch-requests https://github.com/gbif/vsearch.git
-cd vsearch && ./autogen.sh && ./configure && make && sudo make install
-```
-
-Start the server against a pre-built reference UDB:
-
-```bash
-vsearch --threads 8 --usearch_global_server \
-  --db /path/to/gbif_dna_taxonomy_annotation.udb \
-  --id 0.9 --query_cov 0.5 --n_mismatch \
-  --maxaccepts 1000 --maxrejects 1000 --maxhits 100 \
-  --port 8000 --temp_file_path ~/temp-vsearch
 ```
 
 ## Starting the service
@@ -45,19 +43,12 @@ Configuration via environment variables:
 | Variable | Default | Description |
 |---|---|---|
 | `PORT` | `3000` | Listening port |
-| `VSEARCH_URL` | `http://127.0.0.1:8000/search/batch` | vsearch server URL |
-| `VSEARCH_TIMEOUT_MS` | `120000` | Timeout for one vsearch request (one chunk); not retried |
-| `VSEARCH_BATCH_SIZE` | `25` | Sequences per vsearch request; larger requests are split |
-| `VSEARCH_CONCURRENCY` | `4` | vsearch requests in flight from this process, across all endpoints; about 2 × vsearch replicas |
-| `VSEARCH_RETRIES` | `2` | Extra attempts for a chunk that fails with a network error or 5xx (timeouts are not retried) |
-| `VSEARCH_QUEUE_LOG` | unset | `true` logs every vsearch queue add/finish (debugging only) |
-| `CACHE` | `dragonfly` | Cache backend: `dragonfly`, `hbase`, or `none` (no cache) |
-| `DB_NAME` | `vsearch_testing` | Cache namespace |
-| `REFERENCE_DB_VERSION` | `unversioned` | Version of the reference `.udb` and vsearch parameters; part of every cache key |
-| `CACHE_TOP_N` | `10` | Hits stored per sequence |
-| `CACHE_TIMEOUT_MS` | `1000` | Per cache round-trip; a slower cache counts as a miss |
+| `CACHE` | `dragonfly` | Store backend: `dragonfly`, `hbase`, or `none` (classifies nothing) |
+| `DB_NAME` | `vsearch_testing` | Store namespace |
+| `REFERENCE_DB_VERSION` | `unversioned` | Version of the reference `.udb` and vsearch parameters the batch job ran with; part of every key |
+| `CACHE_TIMEOUT_MS` | `1000` | Per store round-trip; exceeding it fails the request with `504` |
 | `REF_CACHE_SIZE` | `500000` | Reference headers kept in process memory |
-| `SHUTDOWN_TIMEOUT_MS` | `150000` | How long shutdown waits for in-flight requests |
+| `SHUTDOWN_TIMEOUT_MS` | `15000` | How long shutdown waits for in-flight requests |
 
 `npm start` reads a `.env` file in the project root if one is present — copy
 `.env.example` to `.env` and edit. Real environment variables take precedence over
@@ -65,17 +56,11 @@ anything in `.env`, so a value exported in your shell or injected by an orchestr
 wins. Running without a `.env` is fine; the file is optional.
 
 `CACHE` is read once at startup and cannot be changed while the server runs. Connection
-details for the `dragonfly` and `hbase` backends live in `caches/config.js`.
+details for the `dragonfly` and `hbase` backends live in `caches/config.js`. With
+`CACHE=none` the service runs but classifies nothing — there is no other source of
+matches.
 
 ## Endpoints
-
-### `POST /search/batch`
-
-**Body**: FASTA (`text/plain`)  
-**Response**: `{ [queryId]: topMatches[] }` — up to 5 ranked matches per sequence
-
-Query params:
-- `outfmt=blast6out|alnout` (default `blast6out`)
 
 ### `POST /occurrence/classify`
 
@@ -87,32 +72,40 @@ Query params:
 **Body**: `occurrence[]` (JSON array)  
 **Response**: `{ gbifID, classification }[]` — one entry per input occurrence
 
-Sequences are deduplicated across all occurrences before querying vsearch, so a sequence shared by many occurrences incurs only one vsearch lookup. Results are cached so repeated batches return quickly without hitting vsearch again.
+Sequence ids are deduplicated across all occurrences, so one lookup serves the whole
+batch however many occurrences share a sequence. Larger batches are cheaper per
+occurrence.
+
+### `POST /sequence/matches`
+
+**Body**: `string[]` of `nucleotideSequenceID`s (JSON)  
+**Response**: `{ [nucleotideSequenceID]: topMatches[] }` — one key per requested id, up
+to 5 ranked matches each
+
+An inspection endpoint: it answers `[]` both for an id the store does not hold and for
+one stored as having no hits. The GBIF pipeline uses the occurrence endpoints.
 
 ### `GET /health`
 
-Readiness probe. Checks the upstream vsearch server and the cache backend in parallel
-(3 s timeout each).
+Readiness probe. Checks the store (3 s timeout).
 
-**Response**: `200` when vsearch is reachable, `503` when it is not. The cache is
-optional — lookups fall through to vsearch — so a cache outage alone still answers
-`200`, with `status: "degraded"`:
+**Response**: `200` when the store answers, `503` when it does not — nothing can be
+classified without it, so the pod should leave the load balancer:
 
 ```json
-{ "status": "ok", "vsearch": "ok", "cache": "ok" }
-{ "status": "degraded", "vsearch": "ok", "cache": "error" }
-{ "status": "unavailable", "vsearch": "error", "cache": "ok" }
+{ "status": "ok", "cache": "ok" }
+{ "status": "unavailable", "cache": "error" }
 ```
 
 ### `GET /livez`
 
 Liveness probe. Always `200` while the process is serving; checks nothing downstream,
-so a vsearch outage never gets pods restarted.
+so a store outage never gets pods restarted.
 
 ## Examples
 
-The sequences and occurrences below are real records from `test-data/`, so these
-commands run as-is against a local server.
+The occurrences below are real records from `test-data/`, so these commands run as-is
+against a local server.
 
 
 ### Classify one occurrence
@@ -182,36 +175,16 @@ One entry per input occurrence, in input order:
 `test-data/rbcL-occurrences.json` is a plant-marker set. Drop the `jq` filter to send a
 whole file. The JSON body limit is 10 MB.
 
-### Search a FASTA batch
+### Look up matches for sequence ids
 
 ```bash
-curl -s -X POST http://localhost:3000/search/batch \\
-  -H 'Content-Type: text/plain' --data-binary @query.fasta
+curl -s -X POST http://localhost:3000/sequence/matches \
+  -H 'Content-Type: application/json' \
+  -d '["a82cd5f9ca4f26b427c37342c5e4b7de", "dee481ca728cf22a3c2c4c4dfbb8e83b"]'
 ```
 
-where `query.fasta` holds one or more sequences — the body limit is 50 MB:
-
-```
->a82cd5f9ca4f26b427c37342c5e4b7de
-GAAACTAACAAGGATTCCCCTAGTAACTGCGAGTGAAGCGGGAAAAGCTCAAATTTAAAA
-TCTGTCAGCCTTGGCTGTCCGAGTTGTAATCTAGAGAAGCGTTATCCGCGCTGGACCGTG
-TACAAGTCTCCTGGAATGGAGCGTCATAGAGGGTGAGAATCCCGTCTTTGACACGGACTG
-CCAGGGCTTTGTGATGCGCTCTCAAAGAGTCGAGTTGTTTGGGAATGCAGCTCAAAATGG
-GTGGTAAATTCCATCTAAAGCTAAATATTGGCGAGAGACCGATAGCGAACAAGTACCGTG
-AGGGAAAGATGAAAAGAACTTTGGAAAGAGAGTTAAACAGTACGTGAAATTGCTGAAAGG
-GAAACGCTTGAAGTCAGTCGCGTTGTCCAGGGATCAACCTTGCTTTTGCTTGGTGTACTT
-TCTGGTTGACGGGTCAGCATCAATTTTGACTATTGGAAAAAGGTCAGGGGAATGTGGCAT
-CTTCGGATGTGTTATAGCCCTTGGTTGCATACAATGGTTGGGATTGAGGAACTCAGCACG
-CCGCAAGGCCGGGTTTTTAACCACGTACGTGCTTAGGATGCTGGCATAATGGCTTTAATC
-GACCCGTCTTGAAACACGGACCAAGGAGTCTAACATGCCTGCGAGTGTTTGGGTGGAAAA
-CCCGAGCGCGTAATGAAAGTGAAAGTTGAGATCCCTGTCGTGGGGAGCATCGACGCCCGG
-ACCAGACCTTTTGTGACGGTTCCGCGGTAGAGCATGTATGTTGGGACCCGAAAGATGGTG
-AACTATGCCTGAATAGGGTGAAGCCAGAGGAAACTCTGGTGGAGGCTCGTAGCGATTCTG
-ACGTGCAAATCGATCGTCAAATTTGGGTATAGGGGCGAAAGACTAATCGAACCATCTA
-```
-
-The response is keyed by the FASTA query ID, with up to 5 matches ranked by identity
-then query coverage. Each match carries all 23 reference header fields plus the vsearch
+The response is keyed by `nucleotideSequenceID`, with up to 5 matches ranked by identity
+then query coverage. Each match carries all 23 reference header fields plus the
 alignment columns; abbreviated here:
 
 ```json
@@ -225,7 +198,8 @@ alignment columns; abbreviated here:
       "identity": 98.1,
       "qcovs": 68.6
     }
-  ]
+  ],
+  "dee481ca728cf22a3c2c4c4dfbb8e83b": []
 }
 ```
 
@@ -236,10 +210,9 @@ The full field list per match is: `id`, `accessionNumber`, `scientificName`,
 `species`, `identity`, `alignmentLength`, `mismatches`, `gapOpenings`, `qstart`, `qend`,
 `sstart`, `send`, `evalue`, `bitScore`, `qcovs`.
 
-A query with no match above the server's identity threshold is simply absent from the
-response, so `{}` is a valid answer meaning "nothing matched".
-
-Use `?outfmt=alnout` for vsearch alignment output instead of the default `blast6out`.
+An empty list means either that the store does not hold the id — its sequence has not
+been through a batch run yet — or that the batch run found nothing above its identity
+threshold. The two are not distinguishable here.
 
 ### Check health
 
@@ -249,18 +222,19 @@ curl -s http://localhost:3000/health | jq
 
 ## Ranking and classification logic
 
-**`pickBestMatch.mjs`** ranks vsearch hits for a single sequence and returns the top 5. Current rule: sort by `identity` descending, then query coverage (`qcovs`) descending as a tiebreaker.
+**`pickBestMatch.mjs`** ranks the hits for a single sequence and returns the top 5. Current rule: sort by `identity` descending, then query coverage (`qcovs`) descending as a tiebreaker. Where the hits tied with the best one span more than one species, a consensus match naming the deepest agreed rank is prepended rather than letting reference order pick a species.
 
 **`assignTaxonomyToOccurrence.mjs`** compiles a single classification from all sequences in an occurrence. Current rule: when sequences disagree, the one with the highest identity match wins. More sophisticated reconciliation rules will be added here — for example, using multi-marker agreement to resolve ties (if two sequences point to different species but a second gene independently confirms one of them, that species is preferred).
 
-## Caching
+## The match store
 
-Match results are cached by `nucleotideSequenceID` so repeated lookups for the same sequence skip vsearch entirely. The cache backend is swappable via the `CACHE` environment variable:
+Matches are keyed by `nucleotideSequenceID`. The backend is swappable via the `CACHE`
+environment variable:
 
 ```bash
 CACHE=dragonfly npm start   # default — requires Dragonfly on localhost:6379
 CACHE=hbase npm start       # Apache HBase via Thrift
-CACHE=none npm start        # no cache — every query goes straight to vsearch
+CACHE=none npm start        # no store — classifies nothing; HTTP-layer testing only
 ```
 
 To run Dragonfly locally with Docker:
@@ -273,30 +247,37 @@ Connection details and the cache namespace are configured in `caches/config.js`.
 
 ### What is stored
 
-The cache is sized for tens of millions of distinct sequences:
+**The layout is a contract between the batch job that writes it and `matchCache.mjs`,
+which reads it.** Change one and you must change the other. It is sized for tens of
+millions of distinct sequences:
 
-- **Per sequence**, only the top `CACHE_TOP_N` hits, each as a compact array of the
-  reference id plus the alignment stats — not the 23 header fields.
-- **Per reference**, the header string, once, under `<namespace>:ref`. The service keeps
-  recently used headers in memory.
-- **Sequences with no hits** are stored as an empty list, so they are never searched
-  again.
+- **Per sequence**, the top hits only, each as a compact array of the reference id plus
+  the alignment stats — not the 23 header fields:
+  `[refId, identity, alignmentLength, mismatches, gapOpenings, qstart, qend, sstart, send, evalue, bitScore, qcovs]`
+- **Per reference**, the header string, once, under `<namespace>:ref`, keyed by its first
+  field. The service keeps recently used headers in an in-process LRU
+  (`REF_CACHE_SIZE`).
+- **Sequences with no hits** are stored as an empty list.
+
+A hit whose reference header is absent cannot be rebuilt, and a silently shortened hit
+list would change the answer, so the whole sequence is reported as unknown instead.
 
 Entries never expire: a result only changes when the reference database does. The
 namespace is `DB_NAME:REFERENCE_DB_VERSION`, so **bump `REFERENCE_DB_VERSION` whenever the
-`.udb` is rebuilt or the vsearch flags change**; old entries are then simply not read.
+batch job reruns against a rebuilt `.udb` or changed vsearch flags**; old entries are
+then simply not read.
 
 In HBase each namespace is its own column (`ref:<namespace>`) in the row for the
 sequence or reference id. Rows written by earlier versions (`ref:sourcedb` / `ref:data`)
 are not read.
 
-A cache that is down, errors or takes longer than `CACHE_TIMEOUT_MS` is treated as a
-miss, and the request goes to vsearch.
+A store that is down, errors, or takes longer than `CACHE_TIMEOUT_MS` fails the request.
+It is never treated as "nothing matched" — see the top of this file.
 
 ### Creating the HBase table
 
 The service does not create its table. On connecting it only checks that `HBASE_TABLE`
-exists; if not, it logs `table … not found` and treats every lookup as a miss.
+exists; if not, it logs `table … not found` and every lookup fails.
 
 The table has one column family, `ref`:
 
@@ -315,12 +296,13 @@ create 'blast_cache',
 
 - `VERSIONS => 1`: a cell is only ever overwritten with the same result, so there is no
   history worth keeping.
-- `BLOOMFILTER => 'ROW'`: most lookups during a backfill are for rows that do not exist
-  yet; the row bloom filter answers those without reading files.
+- `BLOOMFILTER => 'ROW'`: a lookup for a sequence the batch job has not covered yet
+  reads a row that does not exist; the row bloom filter answers those without reading
+  files.
 - `COMPRESSION => 'SNAPPY'`: the values are repetitive JSON. Use a codec that is
   installed on the region servers (`SNAPPY`, `ZSTD`, …) or leave the option out.
 - Pre-splitting: `nucleotideSequenceID` is a 32-character hex MD5, so `HexStringSplit`
-  spreads rows, and the backfill's write load, evenly from the start. Reference ids
+  spreads rows, and the batch job's write load, evenly from the start. Reference ids
   are not hex and fall into whichever region matches their first character; there are
   far fewer of them. Size the regions roughly: about 1 KB per sequence, so 24M
   sequences is ~25 GB before compression.
@@ -330,56 +312,30 @@ To put the table in an HBase namespace, create it as `'<ns>:blast_cache'` and se
 
 Check it with `describe 'blast_cache'`, then start the service with `CACHE=hbase` and
 look for `Cache connected (hbase <host>:<port>/<table>)` in the log; `GET /health`
-reports `degraded` while the table is missing or unreachable. `scripts/backfill.mjs`
-exits after 30 s if the table is missing, so create it before running a backfill.
+returns `503` while the table is missing or unreachable.
 
 A new reference DB version adds columns to the same rows, so there is nothing to
 create when `REFERENCE_DB_VERSION` changes. Old versions' cells are never read again;
 to reclaim the space, delete those columns or recreate the table.
 
-## Backfilling the cache
+## Filling the store
 
-At indexing time the service should answer almost entirely from the cache. Fill it up
-front with one vsearch search per **distinct** sequence:
+The store is filled by the weekly Spark batch job, which embeds vsearch and searches the
+whole corpus against the word-length-12 UDB. That job, not this service, owns:
 
-```bash
-# sequences.tsv: nucleotideSequenceID<TAB>sequence, one per line (.gz accepted)
-REFERENCE_DB_VERSION=2026-10 CACHE=hbase \
-  node scripts/backfill.mjs sequences.tsv --total 24156401
-```
+- the vsearch flags — `--id 0.9 --query_cov 0.5 --n_mismatch --maxaccepts 1000
+  --maxrejects 1000 --maxhits 100`
+- how many hits per sequence are kept
+- `REFERENCE_DB_VERSION`, which must match what this service is configured with, or the
+  service reads a namespace nobody wrote
 
-- Progress, throughput and an ETA are logged every 10 s.
-- Progress is checkpointed to `sequences.tsv.checkpoint`; rerunning the same command
-  resumes. Ctrl-C stops after in-flight chunks finish.
-- Each vsearch request (`VSEARCH_BATCH_SIZE` sequences) is written to the cache as soon as
-  it returns. A request that still fails after retries (or times out), or whose cache
-  write fails, has its sequences written to `sequences.tsv.failed.tsv`; the rest of the
-  chunk is kept. Rerun the script on that file.
-- Writes are strict: a failed cache write fails the chunk, rather than being ignored as
-  it is in the service.
-
-To measure vsearch throughput alone — to size the number of vsearch replicas — use the
-no-op cache and a sample:
-
-```bash
-CACHE=none node scripts/backfill.mjs sample.tsv --limit 10000
-```
-
-Measured against the GBIF test vsearch (2 replicas, `--maxaccepts/--maxrejects 1000`) on
-2026-10-29, with 975 real sequences:
-
-- Each replica serves **one request at a time**, at about **6 sequences/s** (4.6–7.8
-  depending on the sequence mix). Batch size makes little difference (25 → 200).
-- 54% of sequences had no hits.
-- So throughput ≈ replicas × 6 seq/s: 24M sequences take ~23 days on 2 replicas,
-  ~1 week on 7, ~3 days on 16.
-- The Service assigns connections to replicas at random, so two requests sometimes
-  queue on one replica while the other idles. Running `VSEARCH_CONCURRENCY` at about
-  twice the replica count keeps every replica busy.
+This repository used to carry `scripts/backfill.mjs`, which filled the store by calling
+a vsearch server one chunk at a time. The batch job replaces it, and it has been
+removed; `git log` has it if the history is ever wanted.
 
 ## Testing
 
-The ranking and classification logic has a unit test suite that runs entirely offline — no vsearch server, no reference database, no real sequences needed. Tests use minimal synthetic match objects to verify each ranking rule in isolation.
+The ranking and classification logic has a unit test suite that runs entirely offline — no store, no reference database, no real sequences needed. Tests use minimal synthetic match objects and an in-memory store backend to verify each rule in isolation.
 
 ```bash
 npm test
@@ -389,17 +345,18 @@ npm test
 ✔ higher identity ranks first
 ✔ higher qcovs wins when identity is tied
 ✔ multiple sequences: sequence with highest identity wins
+✔ a failing cache fails the lookup instead of answering "no matches"
 ...
-ℹ tests 31  pass 31  fail 0
+ℹ tests 49  pass 49  fail 0
 ```
 
 Tests live in `test/`. Each `test()` block covers exactly one rule. When adding a new ranking rule, write the test first — it serves as a precise specification of what the rule should do before any code is written.
 
 ### Against a deployed service
 
-`loadtest/` has a pytest suite (correctness, cold vs cached timings, comparison with the
-previous version) and a Locust load test, both run against a deployed classifier, plus
-how to measure vsearch throughput on its own. See [`loadtest/README.md`](loadtest/README.md).
+`loadtest/` has a pytest suite (correctness, unknown ids, repeatability) and a Locust
+load test, both run against a deployed classifier. See
+[`loadtest/README.md`](loadtest/README.md).
 
 ```bash
 pip install -r loadtest/requirements.txt

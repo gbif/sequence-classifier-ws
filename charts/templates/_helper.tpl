@@ -1,19 +1,4 @@
 {{/*
-Functions that create an single arg list that can be passed to vsearch
-*/}}
-{{- define "helpers.argsStringifier" -}}
-{{- $tempString := "" }}
-{{- range $k, $v := . }}
-  {{- if kindIs "float64" $v }}
-    {{- $tempString = (printf "%s --%s %s" $tempString $k (regexReplaceAll "(\\.\\d*?)0+" ($v | toString) "${1}" | trimSuffix ".")) }}
-  {{- else if kindIs "string" $v }}
-    {{- $tempString = (printf "%s --%s %s" $tempString $k $v) }}
-  {{- end }}
-{{- end }}
-{{- printf "%s" $tempString }}
-{{- end }}
-
-{{/*
 Expand the name of the chart.
 */}}
 {{- define "helpers.name" -}}

@@ -1,20 +1,19 @@
 # CLAUDE.md
 
-Node.js web service that accepts DNA sequences, queries a vsearch search server, and returns taxonomic classifications. Part of the GBIF sequence taxonomy annotation pipeline.
+Node.js web service that returns taxonomic classifications for the DNA sequences on a GBIF occurrence, reading matches that have already been computed. Part of the GBIF sequence taxonomy annotation pipeline.
+
+## Where the matches come from
+
+**This service does not run vsearch and never writes to the cache.** Searching is a weekly Spark batch job that runs vsearch over the whole GBIF corpus (13.4M sequences, ~492M hit rows) and writes the results to the cache. This service reads them.
+
+Consequences that shape the code:
+
+- **A cache miss is a final answer, not a fallthrough.** A sequence published since the last batch run has no classification yet, and the response cannot distinguish that from "searched and matched nothing". Annotation is eventually consistent by design; weekly is accepted.
+- **A cache failure is an error, never an empty result.** Answering "no match" on an outage would publish a wrong answer for every sequence in the request. Lookups throw; the routes return 502 (or 504 on timeout).
+- **The storage layout is an external contract.** The batch job writes it, `matchCache.mjs` reads it, and the two have to agree — see the format comment at the top of that file before changing anything about encoding.
+- **The work that decides answer quality is the reference UDB and `pickBestMatch`.** Throughput, replica sizing and server tuning are off the critical path.
 
 ## Starting the service
-
-Requires vsearch running in server mode (built from the GBIF fork, `batch-requests` branch):
-
-```bash
-vsearch --threads 8 --usearch_global_server \
-  --db /path/to/gbif_dna_taxonomy_annotation.udb \
-  --id 0.9 --query_cov 0.5 --n_mismatch \
-  --maxaccepts 1000 --maxrejects 1000 --maxhits 100 \
-  --port 8000 --temp_file_path ~/temp-vsearch
-```
-
-Then start this service:
 
 ```bash
 npm install
@@ -22,56 +21,63 @@ npm start
 # Listens on http://localhost:3000 by default
 ```
 
+Needs a cache holding matches (Dragonfly or HBase). With `CACHE=none` the service runs but classifies nothing — there is no other source of matches.
+
 Environment variables:
 - `PORT` — listening port (default 3000)
-- `VSEARCH_URL` — vsearch server URL (default `http://127.0.0.1:8000/search/batch`)
-- `CACHE` — cache backend: `dragonfly` (default), `hbase`, or `none` (no cache)
-- `REFERENCE_DB_VERSION` — part of every cache key; bump when the `.udb` or vsearch flags change
-- `VSEARCH_BATCH_SIZE` / `VSEARCH_CONCURRENCY` / `VSEARCH_RETRIES` — chunking, per-process in-flight cap, retries
+- `CACHE` — cache backend: `dragonfly` (default), `hbase`, or `none`
+- `REFERENCE_DB_VERSION` — part of every cache key; bump when the batch job reruns against a rebuilt `.udb` or changed vsearch flags
+- `CACHE_TIMEOUT_MS`, `REF_CACHE_SIZE`, `SHUTDOWN_TIMEOUT_MS`
 - Full list in README.md
 
 ## Endpoints
 
 | Endpoint | Body | Response |
 |---|---|---|
-| `POST /search/batch` | FASTA (text/plain) | `{ [queryId]: topMatches[] }` — up to 5 ranked matches per sequence |
 | `POST /occurrence/classify` | Single occurrence (JSON) | `DnaClassification` or 204 |
 | `POST /occurrence/classify/batch` | `occurrence[]` (JSON) | `{ gbifID, classification }[]` |
+| `POST /sequence/matches` | `string[]` of nucleotideSequenceIDs (JSON) | `{ [id]: topMatches[] }` — up to 5 ranked matches per id |
 
-Query params for `/search/batch`: `outfmt=blast6out|alnout` (default `blast6out`).
+`/occurrence/classify/batch` deduplicates sequence ids across all occurrences, does one batched cache lookup, and fans the results back to each `assignTaxonomyToOccurrence` call.
 
-`/occurrence/classify/batch` deduplicates sequences across all occurrences, does one batched cache lookup, and sends only the misses to vsearch, then fans results back to each `assignTaxonomyToOccurrence` call.
+`/sequence/matches` is for inspection: it answers with `[]` both for an id the cache does not hold and for one stored as having no hits. The GBIF pipeline uses the occurrence endpoints.
 
-All vsearch traffic goes through `vsearchClient.mjs`: requests are split into `VSEARCH_BATCH_SIZE` chunks, run through one per-process `p-queue` (`VSEARCH_CONCURRENCY`), and retried on network errors and 5xx. Timeouts are not retried: each vsearch replica serves one request at a time and keeps working on abandoned requests, so a retry only adds load. Spreading load over several vsearch instances is done in Kubernetes, behind `VSEARCH_URL`.
-
-`GET /livez` is liveness (process only). `GET /health` is readiness: 503 only when vsearch is down; a cache outage is 200 `degraded`.
+`GET /livez` is liveness (process only). `GET /health` is readiness: 503 when the cache is unreachable, since nothing can be classified without it.
 
 ## Match object fields
 
-vsearch blast6out results are parsed into match objects with these fields:
+Each match carries these fields:
 
 | Field | Notes |
 |---|---|
-| `identity` | % identity (blast6out col 3) |
-| `qcovs` | alignmentLength / queryLength × 100 (computed) |
-| `alignmentLength`, `mismatches`, `gapOpenings`, `qstart`, `qend`, `sstart`, `send`, `evalue`, `bitScore` | blast6out cols 4–12 |
-| 23 FASTA header fields | parsed from blast6out col 2 (pipe-separated) |
+| `identity` | % identity |
+| `qcovs` | alignmentLength / queryLength × 100; `-1` when the query length was unavailable |
+| `alignmentLength`, `mismatches`, `gapOpenings`, `qstart`, `qend`, `sstart`, `send`, `evalue`, `bitScore` | from the search |
+| 23 FASTA header fields | parsed from the reference header |
 
 The 23 FASTA header fields (in pipe order): `id`, `accessionNumber`, `scientificName`, `decimalLatitude`, `decimalLongitude`, `typeStatus`, `catalogueNumber`, `identifiedBy`, `taxonRank`, `country`, `locality`, `basisOfRecord`, `higherClassification`, `dataset`, `targetGene`, `domain`, `kingdom`, `phylum`, `class`, `order`, `family`, `genus`, `species`.
 
+Underscores become spaces, and `taxonRank` is lowercase (`species`, `genus`) — that is how the reference headers carry it.
+
 ## pickBestMatch
 
-`pickBestMatch.mjs` receives all vsearch hits for a single sequence and returns a ranked array of up to 5 matches, best first.
+`pickBestMatch.mjs` receives all hits for a single sequence and returns a ranked array of up to 5 matches, best first.
 
-**Current ranking rule**: sort by `identity` descending, then `qcovs` descending as tiebreaker.
+**Ranking rule**: sort by `identity` descending, then `qcovs` descending as tiebreaker.
+
+**Consensus (tie-demotion) rule**: if the hits tied with the best one span more than one species, a synthesized consensus match is prepended, naming the deepest rank at which the tied hits agree. The real hits follow it, so nothing is lost. `TIE_MISMATCH_WINDOW` (0) is the primary tie test; `TIE_IDENTITY_WINDOW` (0.5) is the fallback when matches carry no mismatch counts, and `TIE_QCOV_WINDOW` (10) keeps a short partial alignment out of the tie.
 
 Signature: `pickBestMatch(queryId, matches, context, topN = 5) → object[]`
 
 `context` carries occurrence-level fields (`decimalLatitude`, `decimalLongitude`, `gbifID`) for future context-sensitive ranking (e.g. geographic plausibility).
 
+**This file is kept byte-identical with `node-server/pickBestMatch.mjs` in the `seq-taxonomy` repo.** Port changes both ways. A selection step on the Spark side would be a second implementation of the same rule; `test/pickBestMatch.test.mjs` is the contract.
+
 ## assignTaxonomyToOccurrence
 
-`assignTaxonomyToOccurrence(occurrence, searchSequences)` takes an occurrence and an injected async `searchSequences` function. It extracts valid sequences, queries vsearch, calls `pickBestMatch` per sequence, and compiles a single `DnaClassification`.
+`assignTaxonomyToOccurrence(occurrence, lookupMatches)` takes an occurrence and an injected async `lookupMatches(ids) → { id: matches }`. It extracts the ids of the usable sequences, looks up their matches, calls `pickBestMatch` per sequence, and compiles a single `DnaClassification`.
+
+The sequence string itself is never used: matches are keyed by `nucleotideSequenceID`, and the batch job computed them from the same sequence. An entry with no `sequence`, with `invalid: true`, or with an unusable id is dropped before the lookup.
 
 **Current reconciliation rule**: when an occurrence has multiple sequences, the sequence whose top match has the highest identity wins.
 
@@ -81,56 +87,37 @@ Further reconciliation rules will be added here — for example, using multi-mar
 
 All cache calls route through `caches/index.js` — the single swap point. To change backend, edit that one file or set the `CACHE` env var at startup.
 
-Backend contract: `getMany(namespace, ids) → (value|null)[]`, `setMany(namespace, [id, value][])`, `disconnect()`, and `ready` (a promise resolved on first connection).
+Backend contract, read-only: `getMany(namespace, ids) → (value|null)[]`, `disconnect()`, and `ready` (a promise resolved on first connection).
 
 Available backends:
 - `caches/dragonfly.js` — Redis-compatible, uses `redis` npm package, default host `127.0.0.1:6379`. Offline queue disabled so an outage fails fast.
 - `caches/hbase.js` — Apache HBase via Thrift. Namespace is the column qualifier (`ref:<namespace>`); reconnects with backoff.
-- `caches/none.js` — no-op: every lookup misses (straight to vsearch), writes discarded, no connections opened
+- `caches/none.js` — no-op: every lookup misses, so nothing is classified
 
 Connection config: `caches/config.js`.
 - `CACHE.namespace` — `DB_NAME:REFERENCE_DB_VERSION`, used for every key
 - `DRAGONFLY` — host/port for Dragonfly
 - `HBASE` — hosts, port, tableName for HBase
 
-`matchCache.mjs` sits on top of the backend. Per `nucleotideSequenceID` it stores the top `CACHE_TOP_N` (default 10) hits as compact arrays `[refId, ...stats]`; reference headers are stored once each under `<namespace>:ref` and kept in an in-process LRU. Sequences with no hits are stored as `[]`. Entries never expire — the namespace carries the reference DB version.
+`matchCache.mjs` reads matches out of the backend. Per `nucleotideSequenceID` it decodes the stored hits (compact arrays `[refId, ...stats]`); reference headers are stored once each under `<namespace>:ref` and kept in an in-process LRU. A sequence stored as `[]` has no hits. Entries never expire — the namespace carries the reference DB version.
 
-Cache failures are non-fatal: an error or a round-trip slower than `CACHE_TIMEOUT_MS` counts as a miss and the query goes to vsearch.
-
-`scripts/backfill.mjs` fills the cache from a TSV of distinct sequences, with checkpointing and a failures file; with `CACHE=none --limit N` it benchmarks vsearch throughput.
+A hit whose reference header is missing cannot be rebuilt, so the whole sequence is reported as absent rather than with a silently shortened hit list.
 
 ## Unit tests
 
-Tests run without vsearch or any live server — synthetic match objects only.
+Tests run without any live server — synthetic match objects and an in-memory cache backend only.
 
 ```bash
 npm test
 ```
 
-Tests live in `test/`. Each `test()` block covers exactly one ranking rule. **Add a test for every new ranking rule before implementing it.**
-
-Also under test: `vsearchClient` (chunking, concurrency cap, retry rules) and `matchCache` (hits skip search, negative caching, top-N storage, header dictionary, cache failure/timeout fallthrough, namespace isolation).
+Tests live in `test/`. Each `test()` block covers exactly one rule. **Add a test for every new ranking rule before implementing it.**
 
 Current rules under test:
-- `pickBestMatch`: identity desc, qcovs desc tiebreaker; topN limit
-- `pickBestMatch` consensus rule: a tie spanning several species demotes to their common family
-  (or genus), clearing the ranks below it. At MiFish 12S length (~143 bp) 19 flatfish species in
-  12 genera tie at exactly 100%, so taking `topMatches[0]` assigned an arbitrary species — see
-  gbif/gbif-dna#19. Two traps: empty intermediate ranks (MIDORI leaves kingdom–order blank) must
-  be skipped rather than read as disagreement, or everything collapses to Eukaryota; and the
-  identity window must stay above zero, because it is the fallback for matches carrying no
-  mismatch columns and real ASVs match at 97.5–100%, not exactly.
-- `pickBestMatch` mismatch tie window: `TIE_MISMATCH_WINDOW` (0) is the primary tie test — a
-  hit joins the tie only if it is no further from the query, in mismatches plus gap openings,
-  than the best hit is. A percentage window cannot be right at two query lengths at once (0.5
-  points is one mismatch at 195 bp, a third of one at 80 bp), and one discriminating position
-  should resolve an identification. Measured on 263 real Wadden Sea herring ASVs: demotions
-  below species fall from 34 to 11, all 23 of the recovered calls being rivals exactly one
-  mismatch further away. Setting the window to 1 reproduces the percentage rule exactly.
-  The full rationale, with measurements, is in `seq-taxonomy`'s CLAUDE.md — keep the two
-  `pickBestMatch.mjs` files in step, they are byte-identical.
-- `assignTaxonomyToOccurrence`: null on empty/invalid sequences; highest-identity sequence wins across multiple sequences; invalid sequences and unusable IDs excluded before querying
+- `pickBestMatch`: identity desc, qcovs desc tiebreaker; topN limit; the consensus rule and the mismatch tie window
+- `assignTaxonomyToOccurrence`: null on empty/invalid sequences; highest-identity sequence wins across multiple sequences; invalid sequences, missing sequences and unusable ids excluded before the lookup; identity/qcovs returned as numbers
+- `matchCache`: stored hits decoded into matches, header dictionary and its LRU, an absent sequence missing from the result, a missing reference header reported as absent, namespace isolation, and a failing or hanging cache failing the lookup rather than answering "no matches"
 
 ## Tests against a deployed service
 
-`loadtest/` (Python): `pytest loadtest/ -v` checks a deployed classifier (`CLASSIFIER_URL`) — fixture match, cold vs cached batch, optional comparison with the previous version (`OLD_CLASSIFIER_URL`). `locustfile.py` is a load test. Cold requests use fresh sequence IDs so vsearch really searches; they load the shared test vsearch. Details and measured throughput: `loadtest/README.md`.
+`loadtest/` (Python): `pytest loadtest/ -v` checks a deployed classifier (`CLASSIFIER_URL`) — fixture match, unknown ids, repeatability. `locustfile.py` is a load test. Details: `loadtest/README.md`.
