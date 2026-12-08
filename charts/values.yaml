@@ -87,7 +87,9 @@ yunikorn:
 # for exercising the HTTP layer, and is not a deployable setting.
 cache: hbase
 
-#Configuration for hbase cache
+#Configuration for hbase cache. All three are required when cache is hbase:
+#the chart refuses to render without them, because an empty value would be used
+#as the host rather than falling back to a default.
 hbase: 
   url:
   port:
