@@ -24,9 +24,8 @@ const SHUTDOWN_TIMEOUT_MS = int('SHUTDOWN_TIMEOUT_MS', 15_000);
 // batch job, and this service reads from it and never searches.
 const matchCache = createMatchCache({
   cache,
-  namespace:    CACHE_CONFIG.namespace,
-  timeoutMs:    int('CACHE_TIMEOUT_MS', 1000),
-  refCacheSize: int('REF_CACHE_SIZE', 500_000),
+  namespace: CACHE_CONFIG.namespace,
+  timeoutMs: int('CACHE_TIMEOUT_MS', 1000),
 });
 
 // A failed lookup is an error, never an empty result: answering "no match" on
@@ -73,6 +72,39 @@ app.post('/sequence/matches', async (req, res) => {
   res.json(Object.fromEntries(
     ids.map(id => [id, pickBestMatch(id, found[id] ?? [])])
   ));
+});
+
+// ── GET /sequence/:nucleotideSequenceID ──────────────────────────────────────
+//
+// One sequence's stored entry, verbatim — the hit list exactly as the batch
+// job wrote it, plus the row's own metadata. An inspection endpoint: it does
+// no ranking, no tie demotion and no renaming, so what it shows is what
+// pickBestMatch was given rather than what it concluded. Use
+// /sequence/matches for the ranked view.
+//
+// Response (200): { nucleotideSequenceID, hitCount, udbVersion,
+//                   vsearchVersion, runTs, hits: [...] }
+// Response (404): the cache does not hold this sequence — which means the
+//   batch job has not covered it, and is NOT the same as a sequence that was
+//   searched and matched nothing. That one is held, with hits: [].
+//
+app.get('/sequence/:id', async (req, res) => {
+  const id = req.params.id;
+
+  let entry;
+  try {
+    entry = await matchCache.raw(id);
+  } catch (err) {
+    return cacheError(res, err);
+  }
+
+  if (entry === null) {
+    return res.status(404).json({
+      error: 'No entry for this nucleotideSequenceID',
+      nucleotideSequenceID: id,
+    });
+  }
+  res.json({ nucleotideSequenceID: id, ...entry });
 });
 
 // ── GET /livez, GET /health ──────────────────────────────────────────────────

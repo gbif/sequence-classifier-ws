@@ -27,7 +27,8 @@ Environment variables:
 - `PORT` — listening port (default 3000)
 - `CACHE` — cache backend: `dragonfly` (default), `hbase`, or `none`
 - `REFERENCE_DB_VERSION` — part of every cache key; bump when the batch job reruns against a rebuilt `.udb` or changed vsearch flags
-- `CACHE_TIMEOUT_MS`, `REF_CACHE_SIZE`, `SHUTDOWN_TIMEOUT_MS`
+- `HBASE_URL`, `HBASE_PORT`, `HBASE_TABLE`, `HBASE_SALT_MODULUS` — required when `CACHE=hbase`; the modulus must match the writer's `ModulusSalt`, and a wrong one fails silently
+- `CACHE_TIMEOUT_MS`, `SHUTDOWN_TIMEOUT_MS`
 - Full list in README.md
 
 ## Endpoints
@@ -37,6 +38,7 @@ Environment variables:
 | `POST /occurrence/classify` | Single occurrence (JSON) | `DnaClassification` or 204 |
 | `POST /occurrence/classify/batch` | `occurrence[]` (JSON) | `{ gbifID, classification }[]` |
 | `POST /sequence/matches` | `string[]` of nucleotideSequenceIDs (JSON) | `{ [id]: topMatches[] }` — up to 5 ranked matches per id |
+| `GET /sequence/:nucleotideSequenceID` | — | The stored entry verbatim, unranked and unrenamed; 404 when not held |
 
 `/occurrence/classify/batch` deduplicates sequence ids across all occurrences, does one batched cache lookup, and fans the results back to each `assignTaxonomyToOccurrence` call.
 
@@ -91,7 +93,7 @@ Backend contract, read-only: `getMany(namespace, ids) → (value|null)[]`, `disc
 
 Available backends:
 - `caches/dragonfly.js` — Redis-compatible, uses `redis` npm package, default host `127.0.0.1:6379`. Offline queue disabled so an outage fails fast.
-- `caches/hbase.js` — Apache HBase via Thrift. Namespace is the column qualifier (`ref:<namespace>`); reconnects with backoff.
+- `caches/hbase.js` — Apache HBase via Thrift. One column family `h`, row key `<salt>:<nucleotideSequenceID>`; `saltOf()` ports `org.gbif.dna.core.hbase.ModulusSalt` — `(key.hashCode() & 0xfffffff) % modulus`, a 28-bit mask that is NOT `Math.abs`. Reconnects with backoff.
 - `caches/none.js` — no-op: every lookup misses, so nothing is classified
 
 Connection config: `caches/config.js`.
@@ -99,7 +101,7 @@ Connection config: `caches/config.js`.
 - `DRAGONFLY` — host/port for Dragonfly
 - `HBASE` — hosts, port, tableName for HBase
 
-`matchCache.mjs` reads matches out of the backend. Per `nucleotideSequenceID` it decodes the stored hits (compact arrays `[refId, ...stats]`); reference headers are stored once each under `<namespace>:ref` and kept in an in-process LRU. A sequence stored as `[]` has no hits. Entries never expire — the namespace carries the reference DB version.
+`matchCache.mjs` reads matches out of the backend. Per `nucleotideSequenceID` the entry holds the hit list whole (`{hits, hitCount, udbVersion, vsearchVersion, runTs}`), each hit a vsearch row with the 23-field reference header already split into columns. `toMatch()` renames `qcov`→`qcovs` and `gapOpens`→`gapOpenings` (the tie rule reads the latter) and expands underscores to spaces in taxon names only — never in `dataset` or `targetGene`. A rank the reference does not state is absent, not empty. A sequence stored with `hits: []` was searched and matched nothing.
 
 A hit whose reference header is missing cannot be rebuilt, so the whole sequence is reported as absent rather than with a silently shortened hit list.
 

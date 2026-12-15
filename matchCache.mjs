@@ -11,24 +11,35 @@
  *
  * ── Storage format: written by the batch job, read here ──────────────────────
  *
- * Under `namespace`, one entry per nucleotideSequenceID: an array of hits, best
- * first, each hit a compact array whose first element is the reference id and
- * whose remaining elements are STAT_FIELDS in order:
+ * One entry per nucleotideSequenceID, holding the hit list whole:
  *
- *   [refId, identity, alignmentLength, mismatches, gapOpenings,
- *    qstart, qend, sstart, send, evalue, bitScore, qcovs]
+ *   { hits: [ …hit objects, best first… ],
+ *     hitCount, runTs, udbVersion, vsearchVersion }
  *
- * Under `${namespace}:ref`, one entry per reference: the 23-field
- * pipe-separated FASTA header, as a string, keyed by its first field (refId).
- * Headers are stored once per reference rather than once per hit, and are kept
- * here in a bounded in-process LRU.
+ * A hit is one vsearch output row with the reference's 23-field FASTA header
+ * already split into columns by the batch job:
  *
- * A sequence that was searched and matched nothing is stored as `[]`. That and
- * an absent key mean the same thing to a caller — no classification — and this
- * module does not distinguish them.
+ *   hitRank, target, identity, alnLen, mismatches, gapOpens,
+ *   qcov, tcov, qilo, qihi, tilo, tihi,
+ *   ID, accessionNumber, scientificName, taxonRank, higherClassification,
+ *   dataset, targetGene, domain, kingdom, phylum, class, order, family,
+ *   genus, species
+ *
+ * `target` is the unsplit header, kept so a hit can be traced back to the
+ * FASTA record it came from.
+ *
+ * **Fields the reference does not state are absent, not empty.** A MIDORI
+ * header fills family, genus and species and omits kingdom, phylum, class and
+ * order entirely. Everything downstream must treat an absent rank as "not
+ * stated" rather than as disagreement — `distinct()` in pickBestMatch.mjs
+ * filters on Boolean, so `undefined` and `''` already behave alike there.
+ *
+ * A sequence that was searched and matched nothing is stored with `hits: []`.
+ * That and an absent key mean the same thing to a caller — no classification —
+ * and this module does not distinguish them.
  *
  * Entries never expire: results are deterministic for a given reference
- * database, and the namespace carries its version (see caches/config.js).
+ * database, and the row records which one produced it in `udbVersion`.
  *
  * ── Failure ──────────────────────────────────────────────────────────────────
  *
@@ -38,54 +49,46 @@
  * request on the strength of one cache outage.
  */
 
-// Hit statistics, in the order they follow refId in a stored hit.
-export const STAT_FIELDS = [
-  'identity', 'alignmentLength', 'mismatches', 'gapOpenings',
-  'qstart', 'qend', 'sstart', 'send', 'evalue', 'bitScore', 'qcovs',
-];
-
-// Field order of the 23-field pipe-separated reference FASTA header.
-const HEADER_FIELDS = [
-  'id', 'accessionNumber', 'scientificName',
-  'decimalLatitude', 'decimalLongitude', 'typeStatus',
-  'catalogueNumber', 'identifiedBy', 'taxonRank',
-  'country', 'locality', 'basisOfRecord',
-  'higherClassification', 'dataset', 'targetGene',
+/**
+ * Header fields in which an underscore stands for a space.
+ *
+ * The converters that built the reference FASTA wrote taxon names with
+ * underscores, because a space would have been ambiguous in a pipe-separated
+ * header — `Agaricus_bisporus` is the species *Agaricus bisporus*, and the
+ * table stores it that way.
+ *
+ * Identifiers are NOT in this set and keep their underscores: `midori2_12s` is
+ * a dataset name and `ssu_rrna_12s_mitochondrial` a target gene, and turning
+ * those into `midori2 12s` and `ssu rrna 12s mitochondrial` breaks every join
+ * and every gene-priority comparison that depends on them. The node proxy this
+ * service replaced substituted across all 23 fields and had exactly that bug.
+ */
+const UNDERSCORE_IS_SPACE = new Set([
+  'scientificName', 'typeStatus', 'catalogueNumber', 'identifiedBy',
+  'country', 'locality', 'basisOfRecord', 'higherClassification',
   'domain', 'kingdom', 'phylum', 'class', 'order', 'family', 'genus', 'species',
-];
+]);
 
-export function parseTargetHeader(header) {
-  const parts = header.split('|');
-  const obj = {};
-  HEADER_FIELDS.forEach((field, i) => {
-    obj[field] = (parts[i] || '').replace(/_/g, ' ');
-  });
-  return obj;
-}
-
-/** A stored hit plus its reference header, as one match object. */
-export function decodeMatch(hit, header) {
-  const match = parseTargetHeader(header);
-  STAT_FIELDS.forEach((f, i) => { match[f] = hit[i + 1]; });
+/**
+ * A stored hit as the rest of the service expects it.
+ *
+ * Two renames, because the stored row follows vsearch's own `--userfields`
+ * names while `pickBestMatch` follows blast6out's: `qcov` is what the tie
+ * rule's coverage window reads and `gapOpens` counts towards its mismatch
+ * window, so a hit left with the stored spelling would read as `undefined` in
+ * both and silently widen every tie. Everything else passes through untouched,
+ * `target` and the atomised ranks included.
+ */
+export function toMatch(hit) {
+  const match = {};
+  for (const [field, value] of Object.entries(hit)) {
+    match[field] = typeof value === 'string' && UNDERSCORE_IS_SPACE.has(field)
+      ? value.replace(/_/g, ' ')
+      : value;
+  }
+  match.qcovs = hit.qcov;
+  match.gapOpenings = hit.gapOpens;
   return match;
-}
-
-// Insertion-ordered Map used as an LRU: a read re-inserts the key at the end,
-// and the oldest key is evicted once the map is full.
-function createLru(max) {
-  const map = new Map();
-  return {
-    get(key) {
-      const value = map.get(key);
-      if (value !== undefined) { map.delete(key); map.set(key, value); }
-      return value;
-    },
-    set(key, value) {
-      map.delete(key);
-      map.set(key, value);
-      if (map.size > max) map.delete(map.keys().next().value);
-    },
-  };
 }
 
 function withTimeout(promise, ms) {
@@ -102,31 +105,11 @@ function withTimeout(promise, ms) {
 
 /**
  * @param {object} opts
- * @param {object} opts.cache        backend with getMany(namespace, ids) → (value|null)[]
- * @param {string} opts.namespace    includes the reference DB version
- * @param {number} opts.timeoutMs    per cache round-trip
- * @param {number} opts.refCacheSize reference headers kept in memory
+ * @param {object} opts.cache      backend with getMany(namespace, ids) → (entry|null)[]
+ * @param {string} opts.namespace  identifies the stored results; see caches/config.js
+ * @param {number} opts.timeoutMs  per cache round-trip
  */
-export function createMatchCache({ cache, namespace, timeoutMs, refCacheSize }) {
-  const refNamespace = `${namespace}:ref`;
-  const headers = createLru(refCacheSize);
-
-  // Fetch the reference headers these entries need and are not in memory yet.
-  async function loadHeaders(entries) {
-    const missing = new Set();
-    for (const entry of entries) {
-      for (const hit of entry ?? []) {
-        if (headers.get(hit[0]) === undefined) missing.add(hit[0]);
-      }
-    }
-    if (missing.size === 0) return;
-    const refIds = [...missing];
-    const values = await withTimeout(cache.getMany(refNamespace, refIds), timeoutMs);
-    refIds.forEach((id, i) => {
-      if (typeof values[i] === 'string') headers.set(id, values[i]);
-    });
-  }
-
+export function createMatchCache({ cache, namespace, timeoutMs }) {
   /**
    * @param {string[]} ids  nucleotideSequenceIDs
    * @returns {Promise<Object<string,object[]>>} id → matches, best first. An id
@@ -137,25 +120,29 @@ export function createMatchCache({ cache, namespace, timeoutMs, refCacheSize }) 
     if (ids.length === 0) return {};
 
     const entries = await withTimeout(cache.getMany(namespace, ids), timeoutMs);
-    await loadHeaders(entries);
 
     const found = {};
     ids.forEach((id, i) => {
-      const entry = entries[i];
-      if (!Array.isArray(entry)) return;
-      // A hit whose reference header is gone (evicted, or a partial write)
-      // cannot be rebuilt, and a silently shortened hit list would change the
-      // answer. Report the whole sequence as absent instead.
-      const decoded = [];
-      for (const hit of entry) {
-        const header = headers.get(hit[0]);
-        if (header === undefined) return;
-        decoded.push(decodeMatch(hit, header));
-      }
-      found[id] = decoded;
+      const hits = entries[i]?.hits;
+      if (!Array.isArray(hits)) return;
+      found[id] = hits.map(toMatch);
     });
     return found;
   }
 
-  return { lookup };
+  /**
+   * One sequence's entry exactly as stored, with no reshaping: the hit list
+   * and the row's own metadata. For inspecting what the batch job wrote — the
+   * classification path uses lookup().
+   *
+   * @param {string} id  nucleotideSequenceID
+   * @returns {Promise<object|null>} the stored entry, or null if there is none
+   * @throws if the cache errors or does not answer within timeoutMs
+   */
+  async function raw(id) {
+    const [entry] = await withTimeout(cache.getMany(namespace, [id]), timeoutMs);
+    return entry ?? null;
+  }
+
+  return { lookup, raw };
 }

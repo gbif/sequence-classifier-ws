@@ -44,10 +44,11 @@ Configuration via environment variables:
 |---|---|---|
 | `PORT` | `3000` | Listening port |
 | `CACHE` | `dragonfly` | Store backend: `dragonfly`, `hbase`, or `none` (classifies nothing) |
+| `HBASE_URL`, `HBASE_PORT`, `HBASE_TABLE` | — | HBase Thrift endpoint and table; required when `CACHE=hbase` |
+| `HBASE_SALT_MODULUS` | — | Row-key salt buckets. **Required** when `CACHE=hbase`, and must match the writer — a wrong value fails silently; see [The HBase table](#the-hbase-table) |
 | `DB_NAME` | `vsearch_testing` | Store namespace |
 | `REFERENCE_DB_VERSION` | `unversioned` | Version of the reference `.udb` and vsearch parameters the batch job ran with; part of every key |
 | `CACHE_TIMEOUT_MS` | `1000` | Per store round-trip; exceeding it fails the request with `504` |
-| `REF_CACHE_SIZE` | `500000` | Reference headers kept in process memory |
 | `SHUTDOWN_TIMEOUT_MS` | `15000` | How long shutdown waits for in-flight requests |
 
 `npm start` reads a `.env` file in the project root if one is present — copy
@@ -84,6 +85,29 @@ to 5 ranked matches each
 
 An inspection endpoint: it answers `[]` both for an id the store does not hold and for
 one stored as having no hits. The GBIF pipeline uses the occurrence endpoints.
+
+### `GET /sequence/:nucleotideSequenceID`
+
+**Response**: the stored entry verbatim —
+
+```json
+{ "nucleotideSequenceID": "c0e3cf8ef1e50a3bf717dfdc860bff6c",
+  "hitCount": 3,
+  "udbVersion": "gbif_dna_taxonomy_annotation-20261202",
+  "vsearchVersion": "2.32.0_linux_x86_64",
+  "runTs": "2026-12-09T09:59:17.086Z",
+  "hits": [ { "hitRank": 1, "identity": 100.0, "qcov": 92.7, "species": "Cystofilobasidium_macerans", "dataset": "midori2_16s", … } ] }
+```
+
+No ranking, no tie demotion, no renaming: the hits are exactly as the batch job wrote
+them, underscores and vsearch column names included. So this shows what `pickBestMatch`
+was *given*, where `/sequence/matches` shows what it concluded — which is what you want
+when a classification looks wrong and you need to know whether the fault is in the
+selection or in the data.
+
+`404` when the table does not hold the sequence, which means the batch job has not
+covered it yet. That is **not** the same as a sequence that was searched and matched
+nothing: that one is held, with `"hits": []`.
 
 ### `GET /health`
 
@@ -248,75 +272,91 @@ Connection details and the cache namespace are configured in `caches/config.js`.
 ### What is stored
 
 **The layout is a contract between the batch job that writes it and `matchCache.mjs`,
-which reads it.** Change one and you must change the other. It is sized for tens of
-millions of distinct sequences:
+which reads it.** Change one and you must change the other.
 
-- **Per sequence**, the top hits only, each as a compact array of the reference id plus
-  the alignment stats — not the 23 header fields:
-  `[refId, identity, alignmentLength, mismatches, gapOpenings, qstart, qend, sstart, send, evalue, bitScore, qcovs]`
-- **Per reference**, the header string, once, under `<namespace>:ref`, keyed by its first
-  field. The service keeps recently used headers in an in-process LRU
-  (`REF_CACHE_SIZE`).
-- **Sequences with no hits** are stored as an empty list.
+One entry per `nucleotideSequenceID`, holding the hit list whole:
 
-A hit whose reference header is absent cannot be rebuilt, and a silently shortened hit
-list would change the answer, so the whole sequence is reported as unknown instead.
+```json
+{ "hits": [ … ], "hitCount": 6,
+  "udbVersion": "gbif_dna_taxonomy_annotation-20261202",
+  "vsearchVersion": "2.32.0_linux_x86_64",
+  "runTs": "2026-12-09T09:59:17.086Z" }
+```
 
-Entries never expire: a result only changes when the reference database does. The
-namespace is `DB_NAME:REFERENCE_DB_VERSION`, so **bump `REFERENCE_DB_VERSION` whenever the
-batch job reruns against a rebuilt `.udb` or changed vsearch flags**; old entries are
-then simply not read.
+A hit is one vsearch output row with the reference's 23-field FASTA header already split
+into columns by the batch job:
 
-In HBase each namespace is its own column (`ref:<namespace>`) in the row for the
-sequence or reference id. Rows written by earlier versions (`ref:sourcedb` / `ref:data`)
-are not read.
+```
+hitRank, target, identity, alnLen, mismatches, gapOpens, qcov, tcov,
+qilo, qihi, tilo, tihi, ID, accessionNumber, scientificName, taxonRank,
+higherClassification, dataset, targetGene, domain, kingdom, phylum, class,
+order, family, genus, species
+```
+
+Three things about that shape bite if you forget them:
+
+- **The column names are vsearch's, not blast6out's.** `qcov` is what the tie rule's
+  coverage window reads as `qcovs`, and `gapOpens` counts towards its mismatch window as
+  `gapOpenings`. `toMatch()` in `matchCache.mjs` renames both. Left alone they read as
+  `undefined`, which silently widens every tie — no error anywhere.
+- **An underscore is a space in a taxon name and an identifier elsewhere.**
+  `Agaricus_bisporus` is a species; `midori2_12s` is a dataset and
+  `ssu_rrna_12s_mitochondrial` a target gene. `UNDERSCORE_IS_SPACE` in `matchCache.mjs`
+  lists the fields to substitute in. Substituting across all 23 — which the node proxy
+  this service replaced did — breaks the dataset join and gene priority.
+- **A rank the reference does not state is absent, not empty.** A MIDORI header fills
+  family, genus and species and omits the ranks above them. `distinct()` in
+  `pickBestMatch.mjs` filters on Boolean, so absent and empty behave alike there.
+
+**Sequences with no hits** are stored with `hits: []`. That is not the same as a
+sequence the table does not hold, which means the batch job has not covered it yet —
+though both end in no classification, and `lookup()` does not distinguish them.
+
+Entries never expire: a result only changes when the reference database does, and each
+row records which one produced it in `udbVersion`.
 
 A store that is down, errors, or takes longer than `CACHE_TIMEOUT_MS` fails the request.
 It is never treated as "nothing matched" — see the top of this file.
 
-### Creating the HBase table
+### The HBase table
 
 The service does not create its table. On connecting it only checks that `HBASE_TABLE`
 exists; if not, it logs `table … not found` and every lookup fails.
 
-The table has one column family, `ref`:
+One column family, `h`:
 
-| Row key | Column | Value |
+| Row key | Columns | Value |
 |---|---|---|
-| `nucleotideSequenceID` | `ref:<DB_NAME>:<REFERENCE_DB_VERSION>` | JSON list of the top hits, `[]` when none |
-| reference id (first header field) | `ref:<DB_NAME>:<REFERENCE_DB_VERSION>:ref` | the reference's FASTA header |
+| `<salt>:<nucleotideSequenceID>` | `h:hits` | JSON array of hits, best first; `[]` when none |
+| | `h:hitCount`, `h:runTs`, `h:udbVersion`, `h:vsearchVersion` | per-row metadata |
 
-Create it from the HBase shell:
+**Row keys are salted.** The salt spreads the table over `HBASE_SALT_MODULUS` pre-split
+regions, and is computed by `org.gbif.dna.core.hbase.ModulusSalt` in
+[gbif-dna-pipeline](https://github.com/gbif/gbif-dna-pipeline):
 
+```java
+(key.hashCode() & 0xfffffff) % modulus
 ```
-create 'blast_cache',
-  {NAME => 'ref', VERSIONS => 1, BLOOMFILTER => 'ROW', COMPRESSION => 'SNAPPY'},
-  {NUMREGIONS => 16, SPLITALGO => 'HexStringSplit'}
-```
 
-- `VERSIONS => 1`: a cell is only ever overwritten with the same result, so there is no
-  history worth keeping.
-- `BLOOMFILTER => 'ROW'`: a lookup for a sequence the batch job has not covered yet
-  reads a row that does not exist; the row bloom filter answers those without reading
-  files.
-- `COMPRESSION => 'SNAPPY'`: the values are repetitive JSON. Use a codec that is
-  installed on the region servers (`SNAPPY`, `ZSTD`, …) or leave the option out.
-- Pre-splitting: `nucleotideSequenceID` is a 32-character hex MD5, so `HexStringSplit`
-  spreads rows, and the batch job's write load, evenly from the start. Reference ids
-  are not hex and fall into whichever region matches their first character; there are
-  far fewer of them. Size the regions roughly: about 1 KB per sequence, so 24M
-  sequences is ~25 GB before compression.
+`saltOf()` in `caches/hbase.js` is a port of it, pinned by `test/salt.test.mjs` against
+row keys read out of the live table. Two traps in those few characters:
 
-To put the table in an HBase namespace, create it as `'<ns>:blast_cache'` and set
-`HBASE_TABLE=<ns>:blast_cache`.
+- **The mask is 28 bits, not 32, and it is not `Math.abs`.** It discards the top four
+  bits rather than negating, and the two agree only by coincidence. `abs(hashCode) %
+  modulus` produces the wrong key for most ids.
+- **`HBASE_SALT_MODULUS` must match the writer, and has no default.** A wrong modulus
+  builds keys for rows that do not exist, and a missing row is how this service says
+  "not covered by the batch job yet". So the only symptom of getting it wrong is a
+  quietly raised no-classification rate — no error, nothing in the log. The production
+  table `prod_dna_vsearch_hits` uses **30**.
 
-Check it with `describe 'blast_cache'`, then start the service with `CACHE=hbase` and
-look for `Cache connected (hbase <host>:<port>/<table>)` in the log; `GET /health`
-returns `503` while the table is missing or unreachable.
+Because the salt is a prefix, the table is pre-split on it rather than on the sequence
+id; `ModulusSalt.getTableRegions()` returns those split points. Size the regions
+roughly: about 1 KB per sequence, so 24M sequences is ~25 GB before compression.
 
-A new reference DB version adds columns to the same rows, so there is nothing to
-create when `REFERENCE_DB_VERSION` changes. Old versions' cells are never read again;
-to reclaim the space, delete those columns or recreate the table.
+Start the service with `CACHE=hbase` and look for
+`Cache connected (hbase <host>:<port>/<table>)` in the log; `GET /health` returns `503`
+while the table is missing or unreachable.
 
 ## Filling the store
 

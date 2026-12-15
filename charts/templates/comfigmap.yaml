@@ -13,6 +13,7 @@ data:
   HBASE_URL: {{ required "hbase.url is required when cache is hbase" .Values.hbase.url | quote }}
   HBASE_PORT: {{ required "hbase.port is required when cache is hbase" .Values.hbase.port | quote }}
   HBASE_TABLE: {{ required "hbase.table is required when cache is hbase" .Values.hbase.table | quote }}
+  HBASE_SALT_MODULUS: {{ required "hbase.saltModulus is required when cache is hbase" .Values.hbase.saltModulus | quote }}
   {{- end }}
   {{- if eq .Values.cache "dragonfly" }}
   DRAGONFLY_URL: {{ .Values.dragonfly.url | quote }}
