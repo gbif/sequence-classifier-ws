@@ -37,7 +37,7 @@ Environment variables:
 |---|---|---|
 | `POST /occurrence/classify` | Single occurrence (JSON) | `DnaClassification` or 204 |
 | `POST /occurrence/classify/batch` | `occurrence[]` (JSON) | `{ gbifID, classification }[]` |
-| `POST /sequence/matches` | `string[]` of nucleotideSequenceIDs (JSON) | `{ [id]: topMatches[] }` — up to 5 ranked matches per id |
+| `POST /sequence/matches` | `string[]` of nucleotideSequenceIDs (JSON) | `{ [id]: topMatches[] }` — every stored match per id, ranked |
 | `GET /sequence/:nucleotideSequenceID` | — | The stored entry verbatim, unranked and unrenamed; 404 when not held |
 
 `/occurrence/classify/batch` deduplicates sequence ids across all occurrences, does one batched cache lookup, and fans the results back to each `assignTaxonomyToOccurrence` call.
@@ -63,7 +63,7 @@ Underscores become spaces, and `taxonRank` is lowercase (`species`, `genus`) —
 
 ## pickBestMatch
 
-`pickBestMatch.mjs` receives all hits for a single sequence and returns a ranked array of up to 5 matches, best first.
+`pickBestMatch.mjs` receives all hits for a single sequence and returns them all, ranked, best first. It applies no cap: the stored set is already bounded by `--maxhits` and by the batch job's 4-point identity window.
 
 **Ranking rule**: sort by `identity` descending, then `qcovs` descending as tiebreaker.
 

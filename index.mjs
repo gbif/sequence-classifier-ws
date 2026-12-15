@@ -53,8 +53,8 @@ app.use(express.json({ limit: '10mb' }));
 // Request body: string[] of nucleotideSequenceIDs (application/json).
 //
 // Response (200): { [nucleotideSequenceID]: topMatches[] } — one key per
-//   requested id, up to 5 ranked matches each. [] both for a sequence the
-//   cache does not hold and for one that matched nothing.
+//   requested id, every stored match ranked, best first. [] both for a sequence
+//   the cache does not hold and for one that matched nothing.
 //
 app.post('/sequence/matches', async (req, res) => {
   const ids = req.body;

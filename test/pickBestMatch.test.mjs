@@ -42,16 +42,18 @@ test('identity takes precedence over qcovs', () => {
   assert.equal(result[0].species, 'Low coverage but higher identity');
 });
 
-// ── topN limit ────────────────────────────────────────────────────────────────
+// ── No cap: every match is returned ───────────────────────────────────────────
+//
+// pickBestMatch used to slice its result to 5. That cap sized node-server's HTTP
+// response; it said nothing about selection. The matches reaching this selector
+// are already bounded twice — by vsearch's --maxhits, and by the batch job
+// storing only hits within 4 identity points of each sequence's best — so a
+// third, arbitrary cap only discarded evidence that assignTaxonomyToOccurrence
+// and the attribution are built from.
 
-test('returns at most topN matches', () => {
+test('every match is returned, not a capped page', () => {
   const matches = [95, 96, 97, 98, 99, 100].map(i => match(i, 100));
-  assert.equal(pickBestMatch('id1', matches).length, 5);
-});
-
-test('topN can be overridden', () => {
-  const matches = [95, 96, 97, 98, 99, 100].map(i => match(i, 100));
-  assert.equal(pickBestMatch('id1', matches, {}, 3).length, 3);
+  assert.equal(pickBestMatch('id1', matches).length, 6);
 });
 
 // ── Rule: demote to the lowest common rank when the top hits tie across species ─
@@ -185,8 +187,15 @@ test('the real hits remain available after the consensus match', () => {
   assert.ok(result.slice(1).every(m => m.family === 'Pleuronectidae'));
 });
 
-test('topN still bounds the result when a consensus is prepended', () => {
-  assert.equal(pickBestMatch('q1', flatfishTie(), {}, 3).length, 3);
+test('prepending a consensus does not push a real hit off the end', () => {
+  // The cap made room for the synthesized match by dropping the last real one,
+  // so a tie of N references came back as N matches rather than N + 1 — and the
+  // hit that fell off was a member of the very tie being reported.
+  const tie = flatfishTie();
+  const result = pickBestMatch('q1', tie);
+  assert.equal(result.length, tie.length + 1);
+  assert.equal(result[0].taxonRank, 'family');
+  assert.ok(result.slice(1).every(m => m.taxonRank === 'species'));
 });
 
 // ── Rule: the tie window is a mismatch count, not a percentage ────────────────

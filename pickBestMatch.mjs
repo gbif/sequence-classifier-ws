@@ -54,29 +54,27 @@ export const TIE_MISMATCH_WINDOW = 0;
  * @param {import('./assignTaxonomyToOccurrence.mjs').OccurrenceContext} [context]
  *   Optional occurrence-level context (location, gbifID) for context-sensitive
  *   ranking — e.g. geographic plausibility of a proposed species identification.
- * @param {number} [topN=5] - Maximum number of matches to return.
- * @returns {object[]} Up to topN matches, best first. Empty array if no matches.
+ * @returns {object[]} Every match, best first. Empty array if no matches.
  */
-export function pickBestMatch(queryId, matches, context, topN = 5) {
+export function pickBestMatch(queryId, matches, context) {
   const ranked = [...matches]
     .sort((a, b) => (b.identity - a.identity) || (b.qcovs - a.qcovs));
 
   if (ranked.length === 0) return [];
 
-  const top = ranked.slice(0, topN);
   const tied = tiedWithBest(ranked);
   const species = distinct(tied, 'species');
 
   // One species among the tied hits: the identification is as deep as it looks.
-  if (species.size <= 1) return top;
+  if (species.size <= 1) return ranked;
 
   const consensus = consensusOf(tied);
 
   // Nothing to demote to (no rank the tied hits agree on), or they already
   // agree at species level: leave the ranking alone.
-  if (!consensus || consensus.rank === 'species') return top;
+  if (!consensus || consensus.rank === 'species') return ranked;
 
-  return [consensusMatch(ranked[0], consensus, tied, species), ...top.slice(0, topN - 1)];
+  return [consensusMatch(ranked[0], consensus, tied, species), ...ranked];
 }
 
 /**

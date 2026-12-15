@@ -42,7 +42,8 @@ export async function assignTaxonomyToOccurrence(occurrence, lookupMatches) {
   const allMatches = await lookupMatches(ids);
   // allMatches: { [nucleotideSequenceID]: [match, ...] }
 
-  // 3. For each sequence, pick the top matches (up to 5).
+  // 3. For each sequence, rank its matches (all of them — the stored set is
+  //    already bounded by --maxhits and the batch job's identity window).
   //    Pass occurrence context (location etc.) so pickBestMatch can use it
   //    for geographic plausibility checks or other context-sensitive ranking.
   const occurrenceContext = extractContext(occurrence);

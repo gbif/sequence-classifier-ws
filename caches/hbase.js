@@ -266,6 +266,11 @@ const decodeRow = row => {
 // `namespace` is unused — see the note on the column layout above.
 const getMany = async (namespace, ids) => {
   if (ids.length === 0) return [];
+  // Checked before the keys are built: rowKeyFor needs the salt, and the salt is
+  // only known once the handshake has run. Without this a call made while the
+  // cache is down dies on a null dereference inside the argument list, before
+  // `call` can report the connection as the actual problem.
+  if (!salt) throw new Error('HBase not connected');
   const rows = await call('getRowsWithColumns',
     config.tableName, ids.map(id => rowKeyFor(id, salt)), QUALIFIED, null);
 

@@ -80,8 +80,8 @@ occurrence.
 ### `POST /sequence/matches`
 
 **Body**: `string[]` of `nucleotideSequenceID`s (JSON)  
-**Response**: `{ [nucleotideSequenceID]: topMatches[] }` — one key per requested id, up
-to 5 ranked matches each
+**Response**: `{ [nucleotideSequenceID]: topMatches[] }` — one key per requested id,
+every stored match ranked, best first
 
 An inspection endpoint: it answers `[]` both for an id the store does not hold and for
 one stored as having no hits. The GBIF pipeline uses the occurrence endpoints.
@@ -207,8 +207,8 @@ curl -s -X POST http://localhost:3000/sequence/matches \
   -d '["a82cd5f9ca4f26b427c37342c5e4b7de", "dee481ca728cf22a3c2c4c4dfbb8e83b"]'
 ```
 
-The response is keyed by `nucleotideSequenceID`, with up to 5 matches ranked by identity
-then query coverage. Each match carries all 23 reference header fields plus the
+The response is keyed by `nucleotideSequenceID`, with every stored match ranked by
+identity then query coverage. Each match carries all 23 reference header fields plus the
 alignment columns; abbreviated here:
 
 ```json
@@ -246,7 +246,10 @@ curl -s http://localhost:3000/health | jq
 
 ## Ranking and classification logic
 
-**`pickBestMatch.mjs`** ranks the hits for a single sequence and returns the top 5. Current rule: sort by `identity` descending, then query coverage (`qcovs`) descending as a tiebreaker. Where the hits tied with the best one span more than one species, a consensus match naming the deepest agreed rank is prepended rather than letting reference order pick a species.
+**`pickBestMatch.mjs`** ranks the hits for a single sequence and returns all of them.
+The stored set is already bounded by vsearch's `--maxhits` and by the batch job keeping
+only hits within 4 identity points of each sequence's best, so the selector adds no cap
+of its own — a third bound would only discard evidence the attribution is built from. Current rule: sort by `identity` descending, then query coverage (`qcovs`) descending as a tiebreaker. Where the hits tied with the best one span more than one species, a consensus match naming the deepest agreed rank is prepended rather than letting reference order pick a species.
 
 **`assignTaxonomyToOccurrence.mjs`** compiles a single classification from all sequences in an occurrence. Current rule: when sequences disagree, the one with the highest identity match wins. More sophisticated reconciliation rules will be added here — for example, using multi-marker agreement to resolve ties (if two sequences point to different species but a second gene independently confirms one of them, that species is preferred).
 
