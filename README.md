@@ -330,8 +330,8 @@ One column family, `h`:
 | `<salt>:<nucleotideSequenceID>` | `h:hits` | JSON array of hits, best first; `[]` when none |
 | | `h:hitCount`, `h:runTs`, `h:udbVersion`, `h:vsearchVersion` | per-row metadata |
 
-**Row keys are salted.** The salt spreads the table over `HBASE_SALT_MODULUS` pre-split
-regions, and is computed by `org.gbif.dna.core.hbase.ModulusSalt` in
+**Row keys are salted.** The salt spreads writes over the keyspace, and is computed by
+`org.gbif.dna.core.hbase.ModulusSalt` in
 [gbif-dna-pipeline](https://github.com/gbif/gbif-dna-pipeline):
 
 ```java
@@ -350,9 +350,14 @@ row keys read out of the live table. Two traps in those few characters:
   quietly raised no-classification rate — no error, nothing in the log. The production
   table `prod_dna_vsearch_hits` uses **30**.
 
-Because the salt is a prefix, the table is pre-split on it rather than on the sequence
-id; `ModulusSalt.getTableRegions()` returns those split points. Size the regions
-roughly: about 1 KB per sequence, so 24M sequences is ~25 GB before compression.
+Because the salt is a prefix, a table using it is pre-split on the salt rather than on
+the sequence id, and `ModulusSalt.getTableRegions()` returns `modulus - 1` split points
+for that. **How many regions `prod_dna_vsearch_hits` actually has is not recorded here**
+— the modulus governs the row keys, the split points were a separate decision when the
+table was created, and HBase splits regions further as they grow. Ask the table
+(`getTableRegions` over Thrift, or `describe` in the shell) rather than inferring it
+from the modulus. For sizing: about 1 KB per sequence, so 24M sequences is ~25 GB
+before compression.
 
 Start the service with `CACHE=hbase` and look for
 `Cache connected (hbase <host>:<port>/<table>)` in the log; `GET /health` returns `503`
