@@ -44,8 +44,7 @@ Configuration via environment variables:
 |---|---|---|
 | `PORT` | `3000` | Listening port |
 | `CACHE` | `dragonfly` | Store backend: `dragonfly`, `hbase`, or `none` (classifies nothing) |
-| `HBASE_URL`, `HBASE_PORT`, `HBASE_TABLE` | — | HBase Thrift endpoint and table; required when `CACHE=hbase` |
-| `HBASE_SALT_MODULUS` | — | Row-key salt buckets. **Required** when `CACHE=hbase`, and must match the writer — a wrong value fails silently; see [The HBase table](#the-hbase-table) |
+| `HBASE_URL`, `HBASE_PORT`, `HBASE_TABLE` | — | HBase Thrift endpoint and table; required when `CACHE=hbase`. The row-key salt is **not** configured — it is read off the table at connect; see [The HBase table](#the-hbase-table) |
 | `DB_NAME` | `vsearch_testing` | Store namespace |
 | `REFERENCE_DB_VERSION` | `unversioned` | Version of the reference `.udb` and vsearch parameters the batch job ran with; part of every key |
 | `CACHE_TIMEOUT_MS` | `1000` | Per store round-trip; exceeding it fails the request with `504` |
@@ -347,27 +346,39 @@ row keys read out of the live table. Two traps in those few characters:
 - **The mask is 28 bits, not 32, and it is not `Math.abs`.** It discards the top four
   bits rather than negating, and the two agree only by coincidence. `abs(hashCode) %
   modulus` produces the wrong key for most ids.
-- **`HBASE_SALT_MODULUS` must match the writer, and has no default.** A wrong modulus
-  builds keys for rows that do not exist, and a missing row is how this service says
-  "not covered by the batch job yet". So the only symptom of getting it wrong is a
-  quietly raised no-classification rate — no error, nothing in the log. The production
-  table `prod_dna_vsearch_hits` uses **30**.
+- **A wrong modulus does not look like an error.** It builds keys for rows that do not
+  exist, and a missing row is how this service says "not covered by the batch job yet".
+  Configured by hand, the only symptom of getting it wrong would be a quietly raised
+  no-classification rate — no error, nothing in the log. That is why it is not
+  configured by hand.
 
-Because the salt is a prefix, a table using it is pre-split on the salt rather than on
-the sequence id; `ModulusSalt.getTableRegions()` returns the `modulus - 1` split points
-for that. Measured on `prod_dna_vsearch_hits` (2026-12-15): **30 regions over 12 region
-servers, with start keys `01`…`29` — exactly those split points.**
+**The modulus is learned from the table, not set.** Because the salt is a prefix, a
+salted table is pre-split on the salt rather than on the sequence id;
+`ModulusSalt.getTableRegions()` returns the `modulus - 1` split points for that. At
+connect, `deriveSalt()` reads the region boundaries over Thrift and counts the **distinct
+salt prefixes** among them — not the regions. The distinction matters: a boundary
+created at `create` time is a bare prefix (`01`), but when HBase later splits a region as
+it grows it adds a whole row key (`14:8a3f…`), so the region count drifts upward while
+the bucket count does not. The derived width is `String(modulus - 1).length`, so lookups
+zero-pad exactly as the writer does.
 
-Treat that as a measurement, not as a property of the modulus. The modulus governs the
-row keys; the split points were a separate decision at `create` time, and HBase splits
-regions further as they grow, so the count drifts upward over the table's life. Ask the
-table — `getTableRegions` over Thrift, or `describe` in the shell — rather than
-inferring it. (It has not drifted yet: at about 1 KB per sequence, 24M sequences is
-~25 GB, so ~830 MB per region, well under the usual split threshold.)
+Deriving it is not trusted on its own. `verifySalt()` then scans one real row key out of
+each of up to eight regions and recomputes its salt from its id; if any disagrees it
+throws, naming both the stored key and the key this service would have looked for, and
+`connect()` leaves the backend unavailable rather than serving from it. A region *merge*
+is the case derivation cannot see — it would under-derive silently — and this is the
+check that catches it. **The failure is therefore loud:** the pod
+refuses to serve rather than reporting a raised no-match rate.
+
+Measured on `prod_dna_vsearch_hits` (2026-12-15): **30 regions over 12 region servers,
+with start keys `01`…`29`, deriving modulus 30** — exactly the split points, so no region
+has split yet. At about 1 KB per sequence, 24M sequences is ~25 GB, so ~830 MB per
+region, well under the usual split threshold.
 
 Start the service with `CACHE=hbase` and look for
-`Cache connected (hbase <host>:<port>/<table>)` in the log; `GET /health` returns `503`
-while the table is missing or unreachable.
+`Cache connected (hbase <host>:<port>/<table>, salt modulus 30)` in the log — the modulus
+it reports is the one it derived. `GET /health` returns `503` while the table is missing,
+unreachable, or fails verification.
 
 ## Filling the store
 

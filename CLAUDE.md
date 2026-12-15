@@ -27,7 +27,7 @@ Environment variables:
 - `PORT` — listening port (default 3000)
 - `CACHE` — cache backend: `dragonfly` (default), `hbase`, or `none`
 - `REFERENCE_DB_VERSION` — part of every cache key; bump when the batch job reruns against a rebuilt `.udb` or changed vsearch flags
-- `HBASE_URL`, `HBASE_PORT`, `HBASE_TABLE`, `HBASE_SALT_MODULUS` — required when `CACHE=hbase`; the modulus must match the writer's `ModulusSalt`, and a wrong one fails silently
+- `HBASE_URL`, `HBASE_PORT`, `HBASE_TABLE` — required when `CACHE=hbase`. The row-key salt modulus is not configured: it is derived from the table's region boundaries at connect and verified against real row keys, so a mismatch stops the service instead of quietly missing every row
 - `CACHE_TIMEOUT_MS`, `SHUTDOWN_TIMEOUT_MS`
 - Full list in README.md
 

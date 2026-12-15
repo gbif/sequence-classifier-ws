@@ -105,7 +105,7 @@ dragonfly:
   port:
 
 #Name of the table for the cache
-dbName: sequenceCache
+dbName: prod_dna_vsearch_hits
 
 #Version of the reference database (.udb) and vsearch parameters the batch job
 #ran with. Part of every cache key: bump it whenever either changes, or stale
