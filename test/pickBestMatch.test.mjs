@@ -283,3 +283,56 @@ test('an unusable coverage figure does not disable the mismatch window', () => {
   assert.equal(result[0].taxonRank, 'species');
   assert.equal(result[0].species, 'Clupea harengus');
 });
+
+// ── Rule: the consensus carries the ranks the tied references agreed on ───────
+//
+// Found on real data: a fungal ITS2 sequence matched three references at 100%
+// identity and came back as domain Eukaryota. The tie consensus was phylum
+// Basidiomycota, but the synthesized match copied its rank fields from the best
+// hit — a MIDORI reference, whose headers fill family/genus/species and leave
+// kingdom, phylum, class and order empty. So the match asserted taxonRank
+// 'phylum' and scientificName 'Basidiomycota' while its own phylum field was
+// empty. Everything downstream reads match[rank] and skips ranks the reference
+// does not state, so a 100% call collapsed to Eukaryota.
+
+const fungalTie = () => [
+  // MIDORI-shaped: no kingdom, no phylum, no class, no order.
+  { identity: 100, qcovs: 100, dataset: 'midori2_16s', targetGene: 'its2',
+    scientificName: 'Curvibasidium cygneicollum', taxonRank: 'species',
+    domain: 'Eukaryota', kingdom: '', phylum: '', class: '', order: '',
+    family: 'Cystofilobasidiaceae', genus: 'Curvibasidium',
+    species: 'Curvibasidium cygneicollum' },
+  // UNITE/RefSeq-shaped: full lineage, disagreeing from class down, which is
+  // what stops the consensus at phylum.
+  { identity: 100, qcovs: 100, dataset: 'unite_its', targetGene: 'its2',
+    scientificName: 'Apiotrichum futronense', taxonRank: 'species',
+    domain: 'Eukaryota', kingdom: 'Fungi', phylum: 'Basidiomycota',
+    class: 'Tremellomycetes', order: 'Tremellales',
+    family: 'Trimorphomycetaceae', genus: 'Apiotrichum',
+    species: 'Apiotrichum futronense' },
+  { identity: 100, qcovs: 100, dataset: 'refseq_its', targetGene: 'its2',
+    scientificName: 'Curvibasidium cygneicollum', taxonRank: 'species',
+    domain: 'Eukaryota', kingdom: 'Fungi', phylum: 'Basidiomycota',
+    class: 'Cystofilobasidiomycetes', order: 'Cystofilobasidiales',
+    family: 'Mrakiaceae', genus: 'Curvibasidium',
+    species: 'Curvibasidium cygneicollum' },
+];
+
+test('a tie consensus carries the ranks the tied references agreed on', () => {
+  const [consensus] = pickBestMatch('q1', fungalTie());
+  // The two genera differ, so stopping at phylum is correct.
+  assert.equal(consensus.taxonRank, 'phylum');
+  assert.equal(consensus.scientificName, 'Basidiomycota');
+  // The agreed ranks must be stated, not inherited empty from the best hit.
+  assert.equal(consensus.phylum, 'Basidiomycota', 'the consensus rank field is empty');
+  assert.equal(consensus.kingdom, 'Fungi', 'the agreed kingdom was dropped');
+});
+
+test('agreement is not invented for a rank the tied references left empty', () => {
+  // class and order are empty in one reference and populated in the others, so
+  // there is no agreed value — they must stay empty rather than take the only
+  // non-empty one. Only ranks every tied reference states are carried.
+  const [consensus] = pickBestMatch('q1', fungalTie());
+  assert.equal(consensus.class, '');
+  assert.equal(consensus.order, '');
+});
