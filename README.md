@@ -351,13 +351,16 @@ row keys read out of the live table. Two traps in those few characters:
   table `prod_dna_vsearch_hits` uses **30**.
 
 Because the salt is a prefix, a table using it is pre-split on the salt rather than on
-the sequence id, and `ModulusSalt.getTableRegions()` returns `modulus - 1` split points
-for that. **How many regions `prod_dna_vsearch_hits` actually has is not recorded here**
-— the modulus governs the row keys, the split points were a separate decision when the
-table was created, and HBase splits regions further as they grow. Ask the table
-(`getTableRegions` over Thrift, or `describe` in the shell) rather than inferring it
-from the modulus. For sizing: about 1 KB per sequence, so 24M sequences is ~25 GB
-before compression.
+the sequence id; `ModulusSalt.getTableRegions()` returns the `modulus - 1` split points
+for that. Measured on `prod_dna_vsearch_hits` (2026-12-15): **30 regions over 12 region
+servers, with start keys `01`…`29` — exactly those split points.**
+
+Treat that as a measurement, not as a property of the modulus. The modulus governs the
+row keys; the split points were a separate decision at `create` time, and HBase splits
+regions further as they grow, so the count drifts upward over the table's life. Ask the
+table — `getTableRegions` over Thrift, or `describe` in the shell — rather than
+inferring it. (It has not drifted yet: at about 1 KB per sequence, 24M sequences is
+~25 GB, so ~830 MB per region, well under the usual split threshold.)
 
 Start the service with `CACHE=hbase` and look for
 `Cache connected (hbase <host>:<port>/<table>)` in the log; `GET /health` returns `503`
