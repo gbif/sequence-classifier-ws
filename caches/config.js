@@ -25,20 +25,15 @@ const CACHE = {
 };
 CACHE.namespace = `${CACHE.dataBaseName}:${CACHE.referenceVersion}`;
 
-// Row keys in the hits table are salted: `<salt>:<nucleotideSequenceID>`, the
-// salt spreading the table over `saltModulus` pre-split regions. The writer is
-// org.gbif.dna.core.hbase.ModulusSalt; saltOf() in hbase.js reimplements it.
-//
-// No default, because a wrong modulus fails silently. It would build a key for
-// a row that does not exist, and an absent row is how this service represents
-// "the batch job has not covered that sequence yet" — so the only symptom
-// would be a quietly raised no-classification rate. There is no error to see
-// and nothing in a log. Make it explicit and wrong loudly at startup instead.
+// Row keys in the hits table are salted: `<salt>:<nucleotideSequenceID>`. The
+// modulus behind that salt is NOT configured here — hbase.js reads it off the
+// table's own region boundaries at connect and checks it against real row
+// keys before serving. It is a property of the data, so configuring it would
+// only create a second place for it to be wrong.
 const HBASE = {
   host: fromEnv('HBASE_URL','127.0.0.1'),
   port: Number(fromEnv('HBASE_PORT','9090')),
   tableName: fromEnv('HBASE_TABLE','blast_cache'),
-  saltModulus: Number(fromEnv('HBASE_SALT_MODULUS')),
 };
 
 const DRAGONFLY = {
