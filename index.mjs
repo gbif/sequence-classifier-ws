@@ -1,7 +1,7 @@
 import express from 'express';
 import { createRequire } from 'module';
 import { pickBestMatch } from './pickBestMatch.mjs';
-import { assignTaxonomyToOccurrence, extractSequenceIds } from './assignTaxonomyToOccurrence.mjs';
+import { contextInfo, resolveOccurrence, sequenceIdsFor } from './resolveOccurrence.mjs';
 import { createMatchCache } from './matchCache.mjs';
 
 const _require = createRequire(import.meta.url);
@@ -214,11 +214,22 @@ app.post('/occurrence/classify', async (req, res) => {
     return res.status(400).json({ error: 'Request body must be a JSON occurrence object' });
   }
 
-  let classification;
+  let matchesById;
   try {
-    classification = await assignTaxonomyToOccurrence(occurrence, ids => matchCache.lookup(ids));
+    matchesById = await matchCache.lookup(sequenceIdsFor(occurrence));
   } catch (err) {
     return cacheError(res, err);
+  }
+
+  // Not left to Express: this handler is async, so a throw becomes a rejected
+  // promise that Express 4 does not route to the error middleware — it would
+  // surface as an unhandled rejection and no response at all.
+  let classification;
+  try {
+    ({ classification } = resolveOccurrence(occurrence, matchesById));
+  } catch (err) {
+    console.error(`Resolver failed for gbifID ${occurrence.gbifID ?? '(none)'}: ${err.message}`);
+    return res.status(500).json({ error: 'Classification failed', details: err.message });
   }
 
   if (classification === null) {
@@ -248,32 +259,28 @@ app.post('/occurrence/classify/batch', async (req, res) => {
     return res.status(400).json({ error: 'Request body must be an array of occurrence objects' });
   }
 
-  // Every distinct sequence id in the batch, using the same filter
-  // assignTaxonomyToOccurrence applies.
-  const ids = [...new Set(occurrences.flatMap(occ => extractSequenceIds(occ)))];
-
+  // Every distinct sequence id in the batch, by the resolver's own rule for
+  // which sequences it will consider.
   let matchesById;
   try {
-    matchesById = await matchCache.lookup(ids);
+    matchesById = await matchCache.lookup(sequenceIdsFor(occurrences));
   } catch (err) {
     return cacheError(res, err);
   }
 
   // Each occurrence resolves from the one lookup above rather than making its
   // own.
-  const lookupFromBatch = async seqIds =>
-    Object.fromEntries(seqIds.map(id => [id, matchesById[id] ?? []]));
-
-  const results = await Promise.all(
-    occurrences.map(async (occurrence) => {
-      try {
-        const classification = await assignTaxonomyToOccurrence(occurrence, lookupFromBatch);
-        return { gbifID: occurrence.gbifID ?? null, classification };
-      } catch (err) {
-        return { gbifID: occurrence.gbifID ?? null, classification: null, error: err.message };
-      }
-    })
-  );
+  const results = occurrences.map((occurrence) => {
+    try {
+      const { classification } = resolveOccurrence(occurrence, matchesById);
+      return { gbifID: occurrence.gbifID ?? null, classification };
+    } catch (err) {
+      // A script failure is this occurrence's problem, not the batch's: the
+      // rest still classify, and the caller is told which one broke and why.
+      console.error(`Resolver failed for gbifID ${occurrence?.gbifID ?? '(none)'}: ${err.message}`);
+      return { gbifID: occurrence.gbifID ?? null, classification: null, error: err.message };
+    }
+  });
   res.json(results);
 });
 
@@ -306,6 +313,11 @@ if (!cacheReady) console.warn(`Cache ${CACHE_BACKEND} not connected after 5 s; s
 const server = app.listen(PORT, () => {
   console.log(`sequence classifier listening on http://localhost:${PORT}`);
   console.log(`Cache backend: ${CACHE_BACKEND}, namespace ${CACHE_CONFIG.namespace}`);
+  // Which rules and which reference manifest this process is serving. Both are
+  // answers an identification depends on and neither is visible in the output,
+  // so they are said once at startup rather than inferred from a classification.
+  console.log(`Resolver: ${contextInfo.scriptPath} (selector ${contextInfo.selectorVersion}), `
+    + `context ${contextInfo.contextPath} (${contextInfo.referenceDatasetCount} reference sources)`);
   if (CACHE_BACKEND === 'none') {
     console.warn('CACHE=none: there is no other source of matches, so every occurrence will come back unclassified');
   } else if (CACHE_CONFIG.referenceVersion === 'unversioned') {

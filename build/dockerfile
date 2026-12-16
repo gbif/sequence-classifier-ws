@@ -10,6 +10,11 @@ COPY package*.json ./
 RUN npm ci
 # Copy source
 COPY caches ./caches
+# The shared resolver script and the context it reads. Not matched by *.mjs --
+# the script is a bare .js because the Pragma runner takes a bare script, and
+# the context is generated JSON. Without both the service exits at startup.
+COPY context ./context
+COPY sequence-resolver.js ./
 COPY *.mjs .
 
 # ---- Test the app ----

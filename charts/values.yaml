@@ -100,6 +100,27 @@ hbase:
   url:
   port:
 
+# The classification rules and the reference manifest behind attribution.
+#
+# The service runs the SHARED resolver script -- the same sequence-resolver.js
+# that gbif/pragma-ws executes -- over context/context.json. Both are baked into
+# the image, so nothing is required here.
+#
+# **The baked-in context is an EXAMPLE.** Its referenceDatasets must describe the
+# UDB the batch job actually searched: a hit whose `dataset` has no entry still
+# classifies, but is published with no citation, version or scope, and nothing
+# logs it. Mount a context built against the deployed UDB and point this at it.
+#
+#   contextPath: /etc/dna-context/context.json
+#
+# Leave empty to use the image's copy.
+contextPath:
+
+# How long one occurrence may spend inside the script sandbox, in ms. Empty uses
+# the service default (1000). A whole batch is one occurrence at a time, so this
+# bounds a single occurrence, not the request.
+resolverTimeoutMs:
+
 #Configuration for dragonfly cache
 dragonfly:
   url:

@@ -1,0 +1,371 @@
+{
+  "sequence": {
+    "selectorVersion": "pickBestMatch/2026-12-09",
+    "tieMismatchWindow": 0,
+    "tieIdentityWindow": 0.5,
+    "tieQcovWindow": 10,
+    "rankOrder": [
+      "domain",
+      "kingdom",
+      "phylum",
+      "class",
+      "order",
+      "family",
+      "genus",
+      "species"
+    ],
+    "kingdomAliases": {
+      "note": "Reference-header kingdom -> the kingdom the byKingdom blocks are keyed on. The header value is whatever the source wrote, and the 26 sources use at least four vocabularies; without this, a byKingdom key such as Plantae matches nothing in the index. Every key below was taken from the built FASTAs, not guessed. DELIBERATELY ABSENT, because no single kingdom is right: PR2's Obazoa (spans animals, fungi and protists), BOLD's Protista (ambiguous between Protozoa and Chromista), and PR2's Provora, CRuMs and Picozoa (unsettled placement). Those fall through to the gene default, which is the safe answer. Also unkeyable: MIDORI and GTDB leave kingdom empty.",
+      "map": {
+        "Viridiplantae": "Plantae",
+        "Archaeplastida": "Plantae",
+        "Rhodoplantae": "Plantae",
+        "Glaucocystoplantae": "Plantae",
+        "Metazoa": "Animalia",
+        "TSAR": "Chromista",
+        "Stramenopila": "Chromista",
+        "Alveolata": "Chromista",
+        "Rhizaria": "Chromista",
+        "Cryptista": "Chromista",
+        "Haptista": "Chromista",
+        "Amoebozoa": "Protozoa",
+        "Excavata": "Protozoa",
+        "Euglenozoa": "Protozoa",
+        "Heterolobosa": "Protozoa",
+        "Parabasalia": "Protozoa",
+        "Apusozoa": "Protozoa",
+        "Planomonada": "Protozoa",
+        "Choanoflagellozoa": "Protozoa",
+        "Ichthyosporia": "Protozoa",
+        "Nucleariae": "Protozoa",
+        "Pseudomonadati": "Bacteria",
+        "Bacillati": "Bacteria",
+        "Thermotogati": "Bacteria",
+        "Fusobacteriati": "Bacteria",
+        "Methanobacteriati": "Archaea",
+        "Thermoproteati": "Archaea",
+        "Nanobdellati": "Archaea",
+        "Promethearchaeati": "Archaea"
+      }
+    },
+    "multiSequence": {
+      "rule": "priority-then-demote",
+      "genePriority": {
+        "default": [
+          "COI",
+          "ITS_region",
+          "SSU_rRNA_16S_prokaryotic"
+        ],
+        "byKingdom": {
+          "Animalia": [
+            "COI",
+            "CytB",
+            "LSU_rRNA_16S_mitochondrial",
+            "SSU_rRNA_12S_mitochondrial",
+            "SSU_rRNA_18S_eukaryotic"
+          ],
+          "Fungi": [
+            "ITS_region",
+            "ITS2",
+            "SSU_rRNA_18S_eukaryotic",
+            "COI"
+          ],
+          "Plantae": [
+            "rbcL",
+            "matK",
+            "ITS_region",
+            "ITS2"
+          ],
+          "Bacteria": [
+            "SSU_rRNA_16S_prokaryotic"
+          ],
+          "Archaea": [
+            "SSU_rRNA_16S_prokaryotic"
+          ],
+          "Chromista": [
+            "SSU_rRNA_18S_eukaryotic",
+            "COI"
+          ],
+          "Protozoa": [
+            "SSU_rRNA_18S_eukaryotic",
+            "COI"
+          ]
+        }
+      }
+    },
+    "rankFloors": {
+      "note": "PROVISIONAL -- these values have not been agreed. There is no single authoritative cutoff: 97% for COI is convention rather than rule, and the right figure depends on the marker, the clade and how completely the reference database samples it. byKingdom is wired up but left empty; the taxon-group dimension still needs real values.",
+      "default": {
+        "species": 97,
+        "genus": 90,
+        "family": 85
+      },
+      "byGene": {
+        "COI": {
+          "default": {
+            "species": 97,
+            "genus": 90,
+            "family": 85
+          },
+          "byKingdom": {}
+        },
+        "CytB": {
+          "default": {
+            "species": 97,
+            "genus": 90,
+            "family": 85
+          },
+          "byKingdom": {}
+        },
+        "SSU_rRNA_12S_mitochondrial": {
+          "default": {
+            "species": 98,
+            "genus": 92,
+            "family": 86
+          },
+          "byKingdom": {}
+        },
+        "LSU_rRNA_16S_mitochondrial": {
+          "default": {
+            "species": 98,
+            "genus": 92,
+            "family": 86
+          },
+          "byKingdom": {}
+        },
+        "SSU_rRNA_16S_prokaryotic": {
+          "default": {
+            "species": 98.7,
+            "genus": 95,
+            "family": 89
+          },
+          "byKingdom": {}
+        },
+        "SSU_rRNA_18S_eukaryotic": {
+          "default": {
+            "species": "never",
+            "genus": 97,
+            "family": 93
+          },
+          "byKingdom": {}
+        },
+        "ITS_region": {
+          "default": {
+            "species": 98.5,
+            "genus": 94,
+            "family": 88
+          },
+          "byKingdom": {}
+        },
+        "ITS2": {
+          "default": {
+            "species": 98.5,
+            "genus": 94,
+            "family": 88
+          },
+          "byKingdom": {}
+        },
+        "rbcL": {
+          "default": {
+            "species": 99.5,
+            "genus": 97,
+            "family": 94
+          },
+          "byKingdom": {}
+        },
+        "matK": {
+          "default": {
+            "species": 99,
+            "genus": 96,
+            "family": 92
+          },
+          "byKingdom": {}
+        }
+      }
+    }
+  },
+  "referenceDatasets": {
+    "bell_brosi_rbcl": {
+      "shortName": "bell_brosi_rbcl",
+      "version": "2021-07",
+      "targetGene": "rbcL",
+      "taxonomicScope": "Land plants (rbcL)",
+      "citation": "Bell KL, Brosi BJ (2016) rbcL reference library. figshare. Collection. https://doi.org/10.6084/m9.figshare.c.3466311.v1"
+    },
+    "boldistilled_coi": {
+      "shortName": "boldistilled",
+      "version": "rolling",
+      "targetGene": "COI",
+      "taxonomicScope": "Animals (COI barcode, BOLD BIN clusters)",
+      "citation": "BOLDistilled: a curated and deduplicated reference database derived from BOLD Systems. https://www.boldsystems.org"
+    },
+    "gtdb_16s": {
+      "shortName": "gtdb",
+      "version": "v232",
+      "targetGene": "SSU_rRNA_16S_prokaryotic",
+      "taxonomicScope": "Bacteria and Archaea (16S SSU rRNA)",
+      "citation": "Parks DH et al. (2022) GTDB: an ongoing census of bacterial and archaeal diversity through a phylogenetically consistent, rank normalised and complete genome-based taxonomy. Nucleic Acids Res. 50(D1):D785-D794. https://gtdb.ecogenomic.org"
+    },
+    "its2_global": {
+      "shortName": "its2_global",
+      "version": "2023-01-17",
+      "targetGene": "ITS2",
+      "taxonomicScope": "Viridiplantae (ITS2)",
+      "citation": "Quaresma A et al. (2024) Semi-automated sequence curation for reliable reference datasets in ITS2 vascular plant DNA (meta-)barcoding. Scientific Data. https://doi.org/10.1038/s41597-024-02962-5"
+    },
+    "midori2_12s": {
+      "shortName": "midori2",
+      "version": "GB269",
+      "targetGene": "SSU_rRNA_12S_mitochondrial",
+      "taxonomicScope": "Vertebrates (12S rRNA, GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "midori2_16s": {
+      "shortName": "midori2_16s",
+      "version": "GB269",
+      "targetGene": "LSU_rRNA_16S_mitochondrial",
+      "taxonomicScope": "Metazoa (16S rRNA (mitochondrial large subunit), GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "midori2_atp6": {
+      "shortName": "midori2_atp6",
+      "version": "GB269",
+      "targetGene": "atp6",
+      "taxonomicScope": "Metazoa (ATP synthase F0 subunit 6, GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "midori2_atp8": {
+      "shortName": "midori2_atp8",
+      "version": "GB269",
+      "targetGene": "atp8",
+      "taxonomicScope": "Metazoa (ATP synthase F0 subunit 8, GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "midori2_co2": {
+      "shortName": "midori2_co2",
+      "version": "GB269",
+      "targetGene": "COII",
+      "taxonomicScope": "Metazoa (cytochrome c oxidase subunit II, GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "midori2_co3": {
+      "shortName": "midori2_co3",
+      "version": "GB269",
+      "targetGene": "COIII",
+      "taxonomicScope": "Metazoa (cytochrome c oxidase subunit III, GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "midori2_cytb": {
+      "shortName": "midori2_cytb",
+      "version": "GB269",
+      "targetGene": "CytB",
+      "taxonomicScope": "Metazoa (cytochrome b, GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "midori2_nd1": {
+      "shortName": "midori2_nd1",
+      "version": "GB269",
+      "targetGene": "ND1",
+      "taxonomicScope": "Metazoa (NADH dehydrogenase subunit 1, GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "midori2_nd2": {
+      "shortName": "midori2_nd2",
+      "version": "GB269",
+      "targetGene": "ND2",
+      "taxonomicScope": "Metazoa (NADH dehydrogenase subunit 2, GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "midori2_nd3": {
+      "shortName": "midori2_nd3",
+      "version": "GB269",
+      "targetGene": "ND3",
+      "taxonomicScope": "Metazoa (NADH dehydrogenase subunit 3, GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "midori2_nd4": {
+      "shortName": "midori2_nd4",
+      "version": "GB269",
+      "targetGene": "ND4",
+      "taxonomicScope": "Metazoa (NADH dehydrogenase subunit 4, GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "midori2_nd4l": {
+      "shortName": "midori2_nd4l",
+      "version": "GB269",
+      "targetGene": "ND4L",
+      "taxonomicScope": "Metazoa (NADH dehydrogenase subunit 4L, GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "midori2_nd5": {
+      "shortName": "midori2_nd5",
+      "version": "GB269",
+      "targetGene": "ND5",
+      "taxonomicScope": "Metazoa (NADH dehydrogenase subunit 5, GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "midori2_nd6": {
+      "shortName": "midori2_nd6",
+      "version": "GB269",
+      "targetGene": "ND6",
+      "taxonomicScope": "Metazoa (NADH dehydrogenase subunit 6, GenBank-derived)",
+      "citation": "Machida RJ et al. (2017) MIDORI: a new reference database for the identification of organisms using cytoplasmic gene sequences. Mol. Ecol. Resour. 17(4):e12-e15. https://www.reference-midori.info"
+    },
+    "mitofish_12s": {
+      "shortName": "mitofish",
+      "version": "2026-04",
+      "targetGene": "SSU_rRNA_12S_mitochondrial",
+      "taxonomicScope": "Fish (Actinopterygii, Chondrichthyes)",
+      "citation": "Sato Y et al. (2013) MitoFish and MitoAnnotator: A mitochondrial genome database of fish with an accurate and automatic annotation pipeline. Mol. Biol. Evol. 30(11):2531-2540. https://mitofish.aori.u-tokyo.ac.jp"
+    },
+    "nbdl_12s": {
+      "shortName": "nbdl",
+      "version": "2024",
+      "targetGene": "SSU_rRNA_12S_mitochondrial",
+      "taxonomicScope": "Australian fauna (all groups)",
+      "citation": "National Biodiversity DNA Library (NBDL). https://www.ala.org.au/nbdl"
+    },
+    "ncbi_matk": {
+      "shortName": "ncbi_matk",
+      "version": "nuccore-2026-06",
+      "targetGene": "matK",
+      "taxonomicScope": "Viridiplantae (matK plastid barcode, NCBI nuccore)",
+      "citation": "NCBI Nucleotide (nuccore): matK gene sequences for Viridiplantae, retrieved via Entrez E-utilities. https://www.ncbi.nlm.nih.gov/nuccore"
+    },
+    "pr2_18s": {
+      "shortName": "pr2",
+      "version": "5.1.0",
+      "targetGene": "SSU_rRNA_18S_eukaryotic",
+      "taxonomicScope": "Protists and algae (18S rRNA)",
+      "citation": "Guillou L et al. (2013) The Protist Ribosomal Reference database (PR2): a catalogue of unicellular eukaryote Small Sub-Unit rRNA sequences. Nucleic Acids Res. 41(D1):D597-D604. https://pr2-database.org"
+    },
+    "refSeq_arc_16s": {
+      "shortName": "refSeq_arc_16s",
+      "version": "2026-05-01",
+      "targetGene": "SSU_rRNA_16S_prokaryotic",
+      "taxonomicScope": "Archaea (16S rRNA, NCBI RefSeq)",
+      "citation": "NCBI RefSeq targeted loci project: 16S ribosomal RNA sequences (Archaea). BioProject PRJNA33317. https://www.ncbi.nlm.nih.gov/bioproject/PRJNA33317"
+    },
+    "refSeq_bac_16s": {
+      "shortName": "refSeq_bac_16s",
+      "version": "2026-05-01",
+      "targetGene": "SSU_rRNA_16S_prokaryotic",
+      "taxonomicScope": "Bacteria (16S rRNA, NCBI RefSeq)",
+      "citation": "NCBI RefSeq targeted loci project: 16S ribosomal RNA sequences (Bacteria). BioProject PRJNA33175. https://www.ncbi.nlm.nih.gov/bioproject/PRJNA33175"
+    },
+    "refseq_its": {
+      "shortName": "refseq_its",
+      "version": "None",
+      "targetGene": "ITS_region",
+      "taxonomicScope": "Fungi and land plants (ITS, NCBI RefSeq)",
+      "citation": "NCBI RefSeq ITS sequences, distributed as a Darwin Core Archive via GBIF. https://www.ncbi.nlm.nih.gov/refseq"
+    },
+    "unite_its": {
+      "shortName": "unite",
+      "version": "10.0",
+      "targetGene": "ITS_region",
+      "taxonomicScope": "Fungi and other eukaryotes (ITS)",
+      "citation": "UNITE Community (2025). UNITE general FASTA release for eukaryotes. Version 19.02.2025. UNITE Community. https://doi.org/10.15156/BIO/2959336"
+    }
+  }
+}

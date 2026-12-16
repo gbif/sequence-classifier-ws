@@ -26,6 +26,8 @@ Three consequences worth knowing before using it:
 - Node.js >= 18
 - A match store holding the batch job's output: [Dragonfly](https://www.dragonflydb.io/)
   (default) or Apache HBase
+- python3 with PyYAML — **only** to regenerate `context/context.json`, which is
+  committed. Not needed to run, test or build the service.
 
 ```bash
 npm install
@@ -64,8 +66,29 @@ matches.
 
 ### `POST /occurrence/classify`
 
-**Body**: a single GBIF occurrence object (JSON)  
-**Response**: `DnaClassification` object, or `204` if no sequences matched
+**Body**: a single GBIF occurrence object (JSON) with a `nucleotideSequence` array of
+`{ nucleotideSequenceID, invalid? }`. The `sequence` string is **not** required or read:
+matches are keyed by id and were computed by the batch job from the sequence itself.
+An entry with `invalid: true`, or with no id, is skipped.  
+**Response**: `DnaClassification` object, or `204` if the occurrence had no usable
+sequences or nothing matched.
+
+**This is the same object `gbif/pragma-ws` returns for the same input, field for field
+and in the same key order** — the two run the same script over the same context, and
+`test/resolveOccurrence.test.mjs` compares the serialised output against pragma-ws's for
+every committed case. See [Ranking and classification logic](#ranking-and-classification-logic).
+
+- `scientificName`, `taxonRank`, then **only the ranks the reference states**, `domain`
+  through `species`. An absent rank is an absent key, never an empty string;
+  `classification[classification.taxonRank]` always resolves.
+- `basedOn` — one entry per contributing source, best first, each carrying the source's
+  version, scope and citation plus the whole `hit` it rests on.
+- `remarks` — a sentence saying how the call came about: which sequences matched, at what
+  identity and coverage, and whether anything was demoted or capped.
+- **No top-level `identity` or `qcovs`.** They are inside each `basedOn` entry's `hit`,
+  as `identity` and `qcov`.
+
+**`500`** if the script itself fails on the occurrence.
 
 ### `POST /occurrence/classify/batch`
 
@@ -149,69 +172,96 @@ against a local server.
 ### Classify one occurrence
 
 ```bash
-jq '.[0]' test-data/multi_seq_occurrences.json \
+jq '.[] | select(.name == "multigene") | .occurrence' test-data/resolver-fixtures/cases.json \
   | curl -s -X POST http://localhost:3000/occurrence/classify \
       -H 'Content-Type: application/json' --data-binary @-
 ```
 
-Returns a `DnaClassification`, or `204 No Content` if the occurrence had no sequences
-or nothing matched. `remarks` records which sequences matched, at what identity and
-coverage, and which one the classification came from:
+Returns a `DnaClassification`, or `204 No Content` if the occurrence had no usable
+sequences or nothing matched.
+
+The response below is the real output for the `multigene` case — a Madagascan ant whose
+publisher called it *Camponotus repens*, carrying COI and 12S. `basedOn` has been
+abbreviated; everything else is verbatim. It is **identical to what `gbif/pragma-ws`
+returns for the same input**, which is tested rather than asserted
+(`test/resolveOccurrence.test.mjs`).
 
 ```json
 {
-  "scientificName": "Cortinarius cesarioanus A. R. Nilsen & Orlovich, 2021",
-  "taxonRank": "species",
-  "identity": 100,
-  "qcovs": 100,
-  "kingdom": "Fungi",
-  "phylum": "Basidiomycota",
-  "class": "Agaricomycetes",
-  "order": "Agaricales",
-  "family": "Cortinariaceae",
-  "genus": "Cortinarius",
-  "species": "Cortinarius cesarioanus",
-  "remarks": "2 sequence(s) matched; selected highest identity (100%) from refseq its (ITS region, seqID=dee481ca728cf22a3c2c4c4dfbb8e83b); all matches: [a82cd5f9ca4f26b427c37342c5e4b7de: dataset=unite its gene=its region identity=98.1 qcovs=68.6; dee481ca728cf22a3c2c4c4dfbb8e83b: dataset=refseq its gene=ITS region identity=100 qcovs=100]"
+  "scientificName": "Camponotus",
+  "taxonRank": "genus",
+  "kingdom": "Animalia",
+  "phylum": "Arthropoda",
+  "class": "Insecta",
+  "order": "Hymenoptera",
+  "family": "Formicidae",
+  "genus": "Camponotus",
+  "basedOn": [
+    {
+      "dataset": "boldistilled_coi",
+      "shortName": "boldistilled",
+      "version": "rolling",
+      "targetGene": "COI",
+      "taxonomicScope": "Animals (COI barcode, BOLD BIN clusters)",
+      "citation": "BOLDistilled: a curated and deduplicated reference database derived from BOLD Systems. https://www.boldsystems.org",
+      "hit": {
+        "nucleotideSequenceID": "e01c72165b9512aa2b5b9f864ba49528",
+        "identity": 96.8,
+        "qcov": 100,
+        "accessionNumber": "ASANO301-09",
+        "scientificName": "Camponotus repens",
+        "taxonRank": "species",
+        "...": "...the whole atomised hit row"
+      }
+    },
+    { "dataset": "midori2_12s", "...": "..." }
+  ],
+  "remarks": "2 sequences matched and agreed at genus Camponotus. 2 of 2 were capped at the rank its identity supports. Matches: [e01c72165b9512aa2b5b9f864ba49528 (COI): Camponotus at 96.8% identity, 100% coverage, from boldistilled_coi, capped from species Camponotus repens (below the 97% floor); ab4121138e6e542379b2768bb714060d (SSU_rRNA_12S_mitochondrial): Camponotus at 93.1% identity, 61.5% coverage, from midori2_12s, capped from species Camponotus grandidieri (below the 98% floor)]"
 }
 ```
+
+Three things in there that are easy to get wrong:
+
+- **There is no top-level `identity` or `qcovs`.** A single pair of numbers at the root
+  described one hit and left the rest unaccounted for, so the figures live inside each
+  `basedOn` entry's `hit`, as `identity` and `qcov` — the hits table's own spelling, not
+  `qcovs`.
+- **The rank fields are only the ranks the reference states**, `domain` through
+  `species`. An absent rank is an absent key, never an empty string, so
+  `rank in classification` means "stated". Ranks below the asserted one are absent by
+  construction: a tie demotion or an identity cap clears them. One thing you can rely
+  on — `classification[classification.taxonRank]` always resolves.
+- **The call is not simply the best hit.** This one was capped from species to genus
+  because 96.8% is below COI's 97% species floor. `remarks` says which of the two kinds
+  of cap it was, and the floors come from the context.
 
 ### Classify a batch of occurrences
 
 ```bash
-jq '.[0:5]' test-data/multi_seq_occurrences.json \
+jq '[.[].occurrence]' test-data/resolver-fixtures/cases.json \
   | curl -s -X POST http://localhost:3000/occurrence/classify/batch \
       -H 'Content-Type: application/json' --data-binary @-
 ```
 
-One entry per input occurrence, in input order:
+One entry per input occurrence, in input order, each `classification` exactly the object
+above (or `null`):
 
 ```json
 [
-  {
-    "gbifID": 1038306167,
-    "classification": {
-      "scientificName": "Cortinarius cesarioanus A. R. Nilsen & Orlovich, 2021",
-      "taxonRank": "species",
-      "identity": 100,
-      "qcovs": 100,
-      "kingdom": "Fungi",
-      "phylum": "Basidiomycota",
-      "class": "Agaricomycetes",
-      "order": "Agaricales",
-      "family": "Cortinariaceae",
-      "genus": "Cortinarius",
-      "species": "Cortinarius cesarioanus",
-      "remarks": "2 sequence(s) matched; selected highest identity (100%) from refseq its (ITS region, seqID=dee481ca728cf22a3c2c4c4dfbb8e83b); all matches: [a82cd5f9ca4f26b427c37342c5e4b7de: dataset=unite its gene=its region identity=98.1 qcovs=68.6; dee481ca728cf22a3c2c4c4dfbb8e83b: dataset=refseq its gene=ITS region identity=100 qcovs=100]"
-    }
-  }
+  { "gbifID": "5866098987", "classification": { "scientificName": "Clupea harengus", "...": "..." } },
+  { "gbifID": "1413807517", "classification": { "scientificName": "Camponotus", "...": "..." } }
 ]
 ```
 
-(one element shown; the array has one entry per input occurrence)
+A `classification` of `null` means that occurrence had no usable sequences or none of
+them matched. If the resolver itself fails on one occurrence, that entry carries
+`"error"` with the reason and the rest of the batch still classifies — one bad record
+does not fail the request.
 
-`test-data/multi_seq_occurrences.json` holds 500 occurrences with 2-4 sequences each;
-`test-data/rbcL-occurrences.json` is a plant-marker set. Drop the `jq` filter to send a
-whole file. The JSON body limit is 10 MB.
+Sequence ids are deduplicated across the whole batch before the single store lookup, so
+larger batches are cheaper per occurrence. `test-data/multi_seq_occurrences.json` holds
+500 occurrences with 2-4 sequences each and `test-data/rbcL-occurrences.json` is a
+plant-marker set; both can be posted whole. The JSON body limit is 10 MB.
 
 ### Look up matches for sequence ids
 
@@ -279,12 +329,72 @@ curl -s http://localhost:3000/health | jq
 
 ## Ranking and classification logic
 
-**`pickBestMatch.mjs`** ranks the hits for a single sequence and returns all of them.
-The stored set is already bounded by vsearch's `--maxhits` and by the batch job keeping
-only hits within 4 identity points of each sequence's best, so the selector adds no cap
-of its own — a third bound would only discard evidence the attribution is built from. Current rule: sort by `identity` descending, then query coverage (`qcovs`) descending as a tiebreaker. Where the hits tied with the best one span more than one species, a consensus match naming the deepest agreed rank is prepended rather than letting reference order pick a species.
+**The rules are not implemented here.** This service runs the shared resolver script —
+the same `sequence-resolver.js` that `gbif/pragma-ws` executes under GraalJS — in
+`node:vm`, with the occurrence, the context and the hits as sandbox globals. That is
+exactly how pragma-ws invokes it. The payoff is that the two services cannot disagree
+about what a classification is; the alternative was a second implementation of the same
+rules, which is how the two drifted apart before.
 
-**`assignTaxonomyToOccurrence.mjs`** compiles a single classification from all sequences in an occurrence. Current rule: when sequences disagree, the one with the highest identity match wins. More sophisticated reconciliation rules will be added here — for example, using multi-marker agreement to resolve ties (if two sequences point to different species but a second gene independently confirms one of them, that species is preferred).
+| file | what it is |
+|---|---|
+| `sequence-resolver.js` | the shared script. **A copy — pragma-ws owns it.** Byte-identity is tested against a sibling checkout by `test/sharedWithPragmaWs.test.mjs`, which skips when there is none |
+| `context/context.json` | generated policy + reference manifest the script reads. Also a copy; see [The context](#the-context) |
+| `resolveOccurrence.mjs` | this service's side: load and compile the script once, rebuild hit rows from the store, run one occurrence |
+| `pickBestMatch.mjs` | **only** `/sequence/matches` now. The script carries its own equivalent of this ranking inline |
+
+What the script does, in two layers: rank a single sequence's hits by identity then
+coverage, prepending a consensus match when the hits tied with the best span more than
+one species; then compile one classification across the occurrence's sequences by the
+kingdom's gene priority, demoting when genes disagree and capping at the rank each
+sequence's identity is allowed to assert. The numbers behind all of that — tie windows,
+rank floors, gene priority — are in the context, not in the code.
+
+Two consequences worth knowing:
+
+- **`pickBestMatch.mjs` reads its tie windows from its own constants, not from the
+  context.** So `/sequence/matches` can in principle rank a tie differently from the
+  classification path. It is an inspection endpoint and this has not bitten anything,
+  but it is a second source of truth for the same numbers.
+- **A classification cannot be explained without the context that produced it.** The
+  selector version and the context path are logged once at startup for that reason.
+
+## The context
+
+`context/context.json` is generated from two halves by `context/build_context.py`:
+
+```
+context/constants.yaml  +  context/datasets.yaml  ->  context/context.json
+      (authored policy)      (a copy of the             (generated)
+                              reference build's)
+```
+
+`constants.yaml` is policy — tie windows, rank floors, gene priority — and every number
+in it is a decision someone has to defend. `datasets.yaml` is a restatement of
+`gbif/sequence-annotation-db-build`'s own manifest, used to attribute each
+identification.
+
+```bash
+python3 context/build_context.py            # regenerate
+python3 context/build_context.py --check    # write nothing; fail if stale
+```
+
+The generated file is committed, so neither python nor PyYAML is needed to run or test
+the service — only to change the context.
+
+**The committed `datasets.yaml` is a COPY and an EXAMPLE, and it has to follow whatever
+UDB is deployed.** A hit carries a `dataset` value written into the reference FASTA
+header by that source's converter; the script looks it up in `referenceDatasets` to
+attach the source's version, scope and citation. A value with no entry **does not
+error** — the `basedOn` entry degrades to `{ "dataset": "<raw name>", "hit": { … } }`
+with no citation, no version and no scope, and nothing logs it. So a context describing
+a different build than the batch job searched against publishes identifications that
+cannot be traced to a source. Set `CONTEXT_PATH` (chart: `contextPath`) to a context
+built against the deployed UDB.
+
+The map is keyed on each source's `dataset_name`, not its `short_name`. They differ for
+7 of the 26 sources — including BOLD, which supplies all of COI — so keying on
+`short_name` would lose attribution for most of what this service classifies.
 
 ## The match store
 
@@ -438,15 +548,30 @@ npm test
 ```
 
 ```
-✔ higher identity ranks first
-✔ higher qcovs wins when identity is tied
-✔ multiple sequences: sequence with highest identity wins
+✔ multigene: output is identical to pragma-ws's, field for field
+✔ the key order of the classification matches too
+✔ the script cannot mutate the context it is given
 ✔ a failing cache fails the lookup instead of answering "no matches"
+✔ sequence-resolver.js is byte-identical to pragma-ws's
 ...
-ℹ tests 49  pass 49  fail 0
+ℹ tests 83  pass 83  fail 0
 ```
 
-Tests live in `test/`. Each `test()` block covers exactly one rule. When adding a new ranking rule, write the test first — it serves as a precise specification of what the rule should do before any code is written.
+| file | covers |
+|---|---|
+| `resolveOccurrence.test.mjs` | **the guarantee**: this service's output equals pragma-ws's, for pragma's own fixtures, serialised and key order included |
+| `sharedWithPragmaWs.test.mjs` | the script and context are still byte-identical to pragma-ws's. **Skips** when there is no sibling checkout — set `PRAGMA_WS` to point at one |
+| `pickBestMatch.test.mjs` | the ranking and tie rules, for `/sequence/matches` |
+| `matchCache.test.mjs` | decoding what the batch job wrote; the two no-match cases |
+| `salt.test.mjs` | the HBase row-key salt derived from the table |
+
+Tests live in `test/`. Each `test()` block covers exactly one rule. **New classification
+rules do not belong here** — they belong in `sequence-resolver.test.mjs` in `pragma-ws`,
+which owns the script. What belongs here is this service's side of it: the adaptation,
+the sandbox, and the fact that the output still matches.
+
+Five tests skip on a machine with no `pragma-ws` checkout, which is why the count inside
+the Docker test stage is 78 pass / 5 skipped rather than 83 pass.
 
 ### Against a deployed service
 

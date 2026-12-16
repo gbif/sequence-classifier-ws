@@ -1,0 +1,191 @@
+# Tunable parameters of the DNA identification script, by hand.
+#
+# This file is the ONLY hand-edited half of the context. `build/build_context.py`
+# reads it, adds the reference-source metadata derived from the reference build's
+# `datasets.yaml`, and writes `context.json` (and the test fixture's copy) fresh.
+# So:
+#
+#   context.constants.yaml  +  datasets.yaml  ->  context.json
+#        (authored)              (upstream)          (generated -- do not edit)
+#
+# Every value below is a decision someone has to defend, which is why they are
+# separated from the 26 generated entries: a diff here is a change of policy, a
+# diff in the generated half is a change of reference database.
+#
+# `note` keys are deliberately in-band rather than YAML comments -- they are
+# carried into the deployed context so that whoever opens it in pragma-ws sees
+# the caveat next to the numbers.
+
+# Identifies the behaviour of the script, not the script's file version. Bump it
+# when a change alters what the script would return for an unchanged input, so a
+# stored classification can be traced to the rules that produced it.
+selectorVersion: pickBestMatch/2026-12-09
+
+# Which hits count as tied with the best one. All three may only ever NARROW a
+# tie, never widen it. tieMismatchWindow is the primary test; the identity window
+# is the fallback for hits that carry no mismatch column. A percentage window
+# cannot be right at two query lengths at once -- 0.5 points is one mismatch at
+# 195 bp and a third of one at 80 bp -- and this script sees both in one run.
+tieMismatchWindow: 0
+tieIdentityWindow: 0.5
+tieQcovWindow: 10
+
+# Shallow to deep. Also the vocabulary the consensus walk and the rank floors
+# are expressed in; a rank absent here cannot be reached.
+rankOrder:
+  - domain
+  - kingdom
+  - phylum
+  - class
+  - order
+  - family
+  - genus
+  - species
+
+kingdomAliases:
+  note: >-
+    Reference-header kingdom -> the kingdom the byKingdom blocks are keyed on.
+    The header value is whatever the source wrote, and the 26 sources use at
+    least four vocabularies; without this, a byKingdom key such as Plantae
+    matches nothing in the index. Every key below was taken from the built
+    FASTAs, not guessed. DELIBERATELY ABSENT, because no single kingdom is
+    right: PR2's Obazoa (spans animals, fungi and protists), BOLD's Protista
+    (ambiguous between Protozoa and Chromista), and PR2's Provora, CRuMs and
+    Picozoa (unsettled placement). Those fall through to the gene default, which
+    is the safe answer. Also unkeyable: MIDORI and GTDB leave kingdom empty.
+  map:
+    Viridiplantae: Plantae
+    Archaeplastida: Plantae
+    Rhodoplantae: Plantae
+    Glaucocystoplantae: Plantae
+    Metazoa: Animalia
+    TSAR: Chromista
+    Stramenopila: Chromista
+    Alveolata: Chromista
+    Rhizaria: Chromista
+    Cryptista: Chromista
+    Haptista: Chromista
+    Amoebozoa: Protozoa
+    Excavata: Protozoa
+    Euglenozoa: Protozoa
+    Heterolobosa: Protozoa
+    Parabasalia: Protozoa
+    Apusozoa: Protozoa
+    Planomonada: Protozoa
+    Choanoflagellozoa: Protozoa
+    Ichthyosporia: Protozoa
+    Nucleariae: Protozoa
+    Pseudomonadati: Bacteria
+    Bacillati: Bacteria
+    Thermotogati: Bacteria
+    Fusobacteriati: Bacteria
+    Methanobacteriati: Archaea
+    Thermoproteati: Archaea
+    Nanobdellati: Archaea
+    Promethearchaeati: Archaea
+
+# How an occurrence carrying several sequences is resolved: take the
+# highest-priority gene for the kingdom, then demote if the sequences disagree.
+multiSequence:
+  rule: priority-then-demote
+  genePriority:
+    default:
+      - COI
+      - ITS_region
+      - SSU_rRNA_16S_prokaryotic
+    byKingdom:
+      Animalia:
+        - COI
+        - CytB
+        - LSU_rRNA_16S_mitochondrial
+        - SSU_rRNA_12S_mitochondrial
+        - SSU_rRNA_18S_eukaryotic
+      Fungi:
+        - ITS_region
+        - ITS2
+        - SSU_rRNA_18S_eukaryotic
+        - COI
+      Plantae:
+        - rbcL
+        - matK
+        - ITS_region
+        - ITS2
+      Bacteria:
+        - SSU_rRNA_16S_prokaryotic
+      Archaea:
+        - SSU_rRNA_16S_prokaryotic
+      Chromista:
+        - SSU_rRNA_18S_eukaryotic
+        - COI
+      Protozoa:
+        - SSU_rRNA_18S_eukaryotic
+        - COI
+
+# Minimum identity to assert a name at each rank. Resolution order is
+# byGene[gene].byKingdom[kingdom] -> byGene[gene].default -> default.
+#
+# A floor may be a number, or the string `never` to forbid the rank outright at
+# any identity -- for a marker that should not make a species call however good
+# the match is. Use `never` rather than an unreachable number such as 101: both
+# cap the call, but the number is published as "below the 101% floor" next to an
+# identity of 100, which reads as weak evidence or as a misconfiguration instead
+# of as a decision somebody made. `never` is published as "species is not
+# asserted for <gene>".
+#
+# Two things `never` does not do. It does not mean "always genus": the cap lands
+# on the deepest rank the REFERENCE states, and 393 references in the index name
+# a species with no genus, so for those the call lands at family. And it is not
+# inherited -- a byKingdom block under the same gene that sets its own numeric
+# species floor overrides it for that kingdom.
+#
+# Any other string is refused rather than guessed at: a typo like `nevr` would
+# otherwise compare false against every identity and act as a silent `never`.
+rankFloors:
+  note: >-
+    PROVISIONAL -- these values have not been agreed. There is no single
+    authoritative cutoff: 97% for COI is convention rather than rule, and the
+    right figure depends on the marker, the clade and how completely the
+    reference database samples it. byKingdom is wired up but left empty; the
+    taxon-group dimension still needs real values.
+  default:
+    species: 97
+    genus: 90
+    family: 85
+  byGene:
+    COI:
+      default: {species: 97, genus: 90, family: 85}
+      byKingdom: {}
+    CytB:
+      default: {species: 97, genus: 90, family: 85}
+      byKingdom: {}
+    SSU_rRNA_12S_mitochondrial:
+      default: {species: 98, genus: 92, family: 86}
+      byKingdom: {}
+    LSU_rRNA_16S_mitochondrial:
+      default: {species: 98, genus: 92, family: 86}
+      byKingdom: {}
+    SSU_rRNA_16S_prokaryotic:
+      default: {species: 98.7, genus: 95, family: 89}
+      byKingdom: {}
+    # 18S makes no species call, at any identity (decided 2026-12-15). It is the
+    # most conserved marker here -- congeners are routinely identical over the
+    # amplicon -- so a perfect match is evidence of the genus and not of the
+    # species. Written as `never` rather than as an unreachable number so the
+    # record says why; see README "a rank a marker is not allowed to assert".
+    # Genus and family stay numeric: this bounds what 18S may claim, it does
+    # not silence the marker.
+    SSU_rRNA_18S_eukaryotic:
+      default: {species: never, genus: 97, family: 93}
+      byKingdom: {}
+    ITS_region:
+      default: {species: 98.5, genus: 94, family: 88}
+      byKingdom: {}
+    ITS2:
+      default: {species: 98.5, genus: 94, family: 88}
+      byKingdom: {}
+    rbcL:
+      default: {species: 99.5, genus: 97, family: 94}
+      byKingdom: {}
+    matK:
+      default: {species: 99, genus: 96, family: 92}
+      byKingdom: {}

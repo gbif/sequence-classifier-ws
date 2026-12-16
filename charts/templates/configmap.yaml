@@ -19,3 +19,11 @@ data:
   {{- end }}
   CACHE_TIMEOUT_MS: {{ .Values.cacheTimeoutMs | quote }}
   SHUTDOWN_TIMEOUT_MS: {{ .Values.shutdownTimeoutMs | quote }}
+  {{- /* Only set when overridden: unset means the context baked into the image,
+         which is an EXAMPLE and will not match a rebuilt UDB. */}}
+  {{- if .Values.contextPath }}
+  CONTEXT_PATH: {{ .Values.contextPath | quote }}
+  {{- end }}
+  {{- if .Values.resolverTimeoutMs }}
+  RESOLVER_TIMEOUT_MS: {{ .Values.resolverTimeoutMs | quote }}
+  {{- end }}
