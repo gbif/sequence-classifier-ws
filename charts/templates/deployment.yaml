@@ -17,8 +17,11 @@ spec:
 {{- include "helpers.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-{{- with .Values.podAnnotations }}
       annotations:
+{{- if .Values.restartOnConfigChange }}
+        checksum/config: {{ include "helpers.configChecksum" . }}
+{{- end }}
+{{- with .Values.podAnnotations }}
 {{- toYaml . | nindent 8 }}
 {{- end }}
       labels:

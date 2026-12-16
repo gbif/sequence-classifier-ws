@@ -81,3 +81,7 @@ Function to generate the image section for stackable objects
 applicationId: {{ .Values.yunikorn.appId }}
 queue: {{ .Values.yunikorn.queue }}
 {{- end -}}
+
+{{- define "helpers.configChecksum" -}}
+{{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+{{- end }}

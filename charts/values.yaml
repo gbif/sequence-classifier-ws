@@ -7,7 +7,7 @@ image:
   tag: 0.0.5
   name: sequence-classifier
 
-# Resources for the builder container
+# Resources for the sequence-classifier-ws container
 resources:
   requests:
     memory: 8Gi
@@ -69,11 +69,12 @@ podAntiAffinity:
             app.kubernetes.io/name: sequence-classifier
         topologyKey: kubernetes.io/hostname
 
+restartOnConfigChange: false
 
-# Annotation for the builder pod
+# Annotation for the sequence-classifier-ws pod
 podAnnotations:
 
-# If the builder pod should use yunikorn
+# If the sequence-classifier-ws pod should use yunikorn
 yunikorn:
   enabled: false
   # Name of the overall application for all the pods within the queue
