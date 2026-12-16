@@ -39,10 +39,13 @@ Environment variables:
 | `POST /occurrence/classify/batch` | `occurrence[]` (JSON) | `{ gbifID, classification }[]` |
 | `POST /sequence/matches` | `string[]` of nucleotideSequenceIDs (JSON) | `{ [id]: topMatches[] }` — every stored match per id, ranked |
 | `GET /sequence/:nucleotideSequenceID` | — | The stored entry verbatim, unranked and unrenamed; 404 when not held |
+| `POST /sequence/entries` | `string[]` of nucleotideSequenceIDs (JSON) | `{ [id]: entry \| null }` — the batch form of the row above; `null` is its 404, per id |
 
 `/occurrence/classify/batch` deduplicates sequence ids across all occurrences, does one batched cache lookup, and fans the results back to each `assignTaxonomyToOccurrence` call.
 
 `/sequence/matches` is for inspection: it answers with `[]` both for an id the cache does not hold and for one stored as having no hits. The GBIF pipeline uses the occurrence endpoints.
+
+The two `/sequence/entr*` routes deliberately keep what `/sequence/matches` collapses: `null` means the batch job has not covered the sequence, an entry with `hits: []` means it searched and found nothing. `matchCache.rawMany()` is the only lookup that preserves that difference across a list — `lookup()` must not, because both mean "no classification" to a classifier.
 
 `GET /livez` is liveness (process only). `GET /health` is readiness: 503 when the cache is unreachable, since nothing can be classified without it.
 

@@ -74,6 +74,50 @@ app.post('/sequence/matches', async (req, res) => {
   ));
 });
 
+// ── POST /sequence/entries ───────────────────────────────────────────────────
+//
+// The stored entries for a list of nucleotideSequenceIDs, verbatim — the batch
+// version of GET /sequence/:id. Like that route it does no ranking, no tie
+// demotion and no renaming, so what it shows is what pickBestMatch was given
+// rather than what it concluded. Use /sequence/matches for the ranked view.
+//
+// Request body: string[] of nucleotideSequenceIDs (application/json).
+//
+// Response (200): { [nucleotideSequenceID]: entry | null } — one key per
+//   requested id, in request order.
+//
+//   An entry is { nucleotideSequenceID, hitCount, udbVersion, vsearchVersion,
+//   runTs, hits: [...] }, the same object GET /sequence/:id serves.
+//
+//   **null is the 404 of the single-id route, per id.** It means the cache
+//   holds no entry, so the batch job has not covered that sequence — which is
+//   NOT the same as a sequence that was searched and matched nothing. That one
+//   is held, and comes back as an entry with `hits: []`. One HTTP status
+//   cannot carry that distinction for a mixed list, which is why it is in the
+//   body instead of being a 404 or a silent omission.
+//
+// Response (400): malformed request body.
+//
+app.post('/sequence/entries', async (req, res) => {
+  const ids = req.body;
+  if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) {
+    return res.status(400).json({ error: 'Request body must be an array of nucleotideSequenceID strings' });
+  }
+
+  let entries;
+  try {
+    entries = await matchCache.rawMany(ids);
+  } catch (err) {
+    return cacheError(res, err);
+  }
+
+  // The id is repeated inside each entry, as GET /sequence/:id has it, so a
+  // client that takes Object.values() still knows which sequence each row is.
+  res.json(Object.fromEntries(
+    ids.map(id => [id, entries[id] === null ? null : { nucleotideSequenceID: id, ...entries[id] }])
+  ));
+});
+
 // ── GET /sequence/:nucleotideSequenceID ──────────────────────────────────────
 //
 // One sequence's stored entry, verbatim — the hit list exactly as the batch

@@ -36,7 +36,9 @@
  *
  * A sequence that was searched and matched nothing is stored with `hits: []`.
  * That and an absent key mean the same thing to a caller — no classification —
- * and this module does not distinguish them.
+ * so lookup() does not distinguish them. raw() and rawMany() do: they exist to
+ * show what the batch job wrote, and "not covered yet" is a different fact
+ * from "covered, nothing matched" when you are asking why an answer is missing.
  *
  * Entries never expire: results are deterministic for a given reference
  * database, and the row records which one produced it in `udbVersion`.
@@ -131,6 +133,35 @@ export function createMatchCache({ cache, namespace, timeoutMs }) {
   }
 
   /**
+   * Several sequences' entries exactly as stored, with no reshaping. One cache
+   * round-trip for the whole list, as lookup() does.
+   *
+   * Unlike lookup(), this keeps the two no-match cases apart, which is the
+   * reason the endpoint over it exists: a null value is a sequence the batch
+   * job has not covered, and an entry with `hits: []` is one it searched and
+   * found nothing for. Collapsing those is right for classification and wrong
+   * for inspection — see the note on `hits: []` in the header above.
+   *
+   * @param {string[]} ids  nucleotideSequenceIDs
+   * @returns {Promise<Object<string,object|null>>} id → stored entry, or null
+   *   where the cache holds none. Every requested id is a key, including
+   *   duplicates (they share one value).
+   * @throws if the cache errors or does not answer within timeoutMs
+   */
+  async function rawMany(ids) {
+    if (ids.length === 0) return {};
+
+    // Deduplicated for the cache and re-expanded afterwards, so a repeated id
+    // costs nothing but is still answered.
+    const unique = [...new Set(ids)];
+    const entries = await withTimeout(cache.getMany(namespace, unique), timeoutMs);
+
+    const byId = new Map();
+    unique.forEach((id, i) => byId.set(id, entries[i] ?? null));
+    return Object.fromEntries(ids.map(id => [id, byId.get(id)]));
+  }
+
+  /**
    * One sequence's entry exactly as stored, with no reshaping: the hit list
    * and the row's own metadata. For inspecting what the batch job wrote — the
    * classification path uses lookup().
@@ -140,9 +171,9 @@ export function createMatchCache({ cache, namespace, timeoutMs }) {
    * @throws if the cache errors or does not answer within timeoutMs
    */
   async function raw(id) {
-    const [entry] = await withTimeout(cache.getMany(namespace, [id]), timeoutMs);
-    return entry ?? null;
+    const entries = await rawMany([id]);
+    return entries[id];
   }
 
-  return { lookup, raw };
+  return { lookup, raw, rawMany };
 }

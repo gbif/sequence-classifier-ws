@@ -108,6 +108,21 @@ selection or in the data.
 covered it yet. That is **not** the same as a sequence that was searched and matched
 nothing: that one is held, with `"hits": []`.
 
+### `POST /sequence/entries`
+
+**Body**: `string[]` of `nucleotideSequenceID`s (JSON)  
+**Response**: `{ [nucleotideSequenceID]: entry | null }` — one key per requested id, in
+request order, each value the same object `GET /sequence/:nucleotideSequenceID` serves
+
+The batch form of the route above, with the same no-ranking, no-renaming guarantee, and
+one store round-trip for the whole list however long it is.
+
+**`null` is that route's `404`, carried per id**: the store holds no entry, so the batch
+job has not covered that sequence. An id it searched and found nothing for comes back as
+an entry with `"hits": []`. One status code cannot say that about a mixed list, so the
+distinction lives in the body — and a store outage is still `502`/`504` for the whole
+request, never a body full of `null`.
+
 ### `GET /health`
 
 Readiness probe. Checks the store (3 s timeout).
@@ -236,6 +251,25 @@ The full field list per match is: `id`, `accessionNumber`, `scientificName`,
 An empty list means either that the store does not hold the id — its sequence has not
 been through a batch run yet — or that the batch run found nothing above its identity
 threshold. The two are not distinguishable here.
+
+### Look up the stored entries for several sequence ids
+
+```bash
+curl -s -X POST http://localhost:3000/sequence/entries \
+  -H 'Content-Type: application/json' \
+  -d '["c0e3cf8ef1e50a3bf717dfdc860bff6c","0000000000000000000000000000beef"]' \
+  | jq 'map_values(if . == null then "NOT COVERED" else {hitCount, udbVersion} end)'
+```
+
+```json
+{
+  "c0e3cf8ef1e50a3bf717dfdc860bff6c": { "hitCount": 3, "udbVersion": "gbif_dna_taxonomy_annotation-20261202" },
+  "0000000000000000000000000000beef": "NOT COVERED"
+}
+```
+
+Useful for auditing coverage over a list of sequences — which ids the batch job has
+reached, and which reference database answered each one.
 
 ### Check health
 

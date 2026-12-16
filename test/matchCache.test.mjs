@@ -175,3 +175,81 @@ test('raw() returns null for a sequence the cache does not hold', async () => {
   const { mc } = setup({});
   assert.equal(await mc.raw('nope'), null);
 });
+
+// ── rawMany(): what POST /sequence/entries serves ────────────────────────────
+
+test('rawMany() returns every requested id, in request order, unreshaped', async () => {
+  const { mc } = setup({
+    sequences: {
+      s1: [storedHit({ species: 'Agaricus_bisporus' })],
+      s2: [storedHit({ ref: 'R2', species: 'Agaricus_campestris' })],
+    },
+  });
+  const entries = await mc.rawMany(['s2', 's1']);
+  assert.deepEqual(Object.keys(entries), ['s2', 's1']);
+  assert.equal(entries.s1.hits[0].species, 'Agaricus_bisporus');
+  assert.equal(entries.s1.hits[0].qcov, 100);
+  assert.equal('qcovs' in entries.s1.hits[0], false);
+  assert.equal(entries.s2.udbVersion, 'gbif_dna_taxonomy_annotation-20261202');
+});
+
+test('rawMany() keeps "not covered yet" apart from "covered, nothing matched"',
+  // The whole reason this endpoint exists. lookup() collapses the two
+  // deliberately — both mean "no classification" — but when you are asking why
+  // an answer is missing they are different facts, and the single-id route
+  // carries the difference as a 404. A mixed list has no status code for it,
+  // so null carries it instead. Returning null for both, or omitting the
+  // uncovered id, would lose it.
+  async () => {
+    const { mc } = setup({ sequences: { searched: [] } });
+    const entries = await mc.rawMany(['searched', 'uncovered']);
+    assert.deepEqual(entries.searched.hits, []);
+    assert.equal(entries.searched.hitCount, 0);
+    assert.equal(entries.uncovered, null);
+  });
+
+test('rawMany() makes one cache round-trip however long the list, and dedups it',
+  // The timeout is a single budget for the whole call (see lookup()), so a
+  // per-id round-trip would turn a long list into a guaranteed timeout.
+  async () => {
+    const calls = [];
+    const cache = {
+      getMany: async (ns, ids) => { calls.push(ids); return ids.map(() => null); },
+    };
+    const mc = createMatchCache({ cache, namespace: 'db:v1', timeoutMs: 100 });
+    await mc.rawMany(['s1', 's2', 's1', 's3']);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], ['s1', 's2', 's3']);
+  });
+
+test('rawMany() still answers an id that was repeated in the request', async () => {
+  const { mc } = setup({ sequences: { s1: [storedHit({ species: 'Aus_bus' })] } });
+  const entries = await mc.rawMany(['s1', 's1']);
+  assert.equal(entries.s1.hitCount, 1);
+});
+
+test('rawMany() with an empty id list does not touch the cache', async () => {
+  let called = false;
+  const cache = { getMany: async () => { called = true; return []; } };
+  const mc = createMatchCache({ cache, namespace: 'db:v1', timeoutMs: 100 });
+  assert.deepEqual(await mc.rawMany([]), {});
+  assert.equal(called, false);
+});
+
+test('a failing cache fails rawMany instead of answering "no entry"',
+  // Same rule as lookup(): an outage must not be published as an answer. Here
+  // it would read as "the batch job has not covered any of these".
+  async () => {
+    const cache = { getMany: async () => { throw new Error('backend down'); } };
+    const mc = createMatchCache({ cache, namespace: 'db:v1', timeoutMs: 100 });
+    await assert.rejects(() => mc.rawMany(['s1']), /backend down/);
+  });
+
+test('a hanging cache times out rawMany, and the timeout is distinguishable', async () => {
+  const cache = { getMany: () => new Promise(() => {}) };
+  const mc = createMatchCache({ cache, namespace: 'db:v1', timeoutMs: 20 });
+  await assert.rejects(() => mc.rawMany(['s1']), err => {
+    assert.equal(err.name, 'TimeoutError');
+    return true;
+  });
+});
