@@ -15,15 +15,11 @@ function fromEnv(name, fallback) {
   throw new Error(`Missing required config: ${name} (or ${name}_FILE)`);
 }
 
-// Cached results are only valid for the reference database (and vsearch
-// parameters) that produced them, so the version is part of every cache key.
-// Bump REFERENCE_DB_VERSION whenever the .udb is rebuilt or the vsearch server
-// flags change; old entries are then simply never read again.
 const CACHE = {
-  dataBaseName: fromEnv('DB_NAME', 'vsearch_testing'),
-  referenceVersion: fromEnv('REFERENCE_DB_VERSION', 'unversioned'),
+  cacheTableName: fromEnv('CACHE_TABLE_NAME', 'vsearch_testing'),
 };
-CACHE.namespace = `${CACHE.dataBaseName}:${CACHE.referenceVersion}`;
+
+CACHE.namespace = `${CACHE.cacheTableName}`;
 
 // Row keys in the hits table are salted: `<salt>:<nucleotideSequenceID>`. The
 // modulus behind that salt is NOT configured here — hbase.js reads it off the
@@ -33,7 +29,6 @@ CACHE.namespace = `${CACHE.dataBaseName}:${CACHE.referenceVersion}`;
 const HBASE = {
   host: fromEnv('HBASE_URL','127.0.0.1'),
   port: Number(fromEnv('HBASE_PORT','9090')),
-  tableName: fromEnv('HBASE_TABLE','blast_cache'),
 };
 
 const DRAGONFLY = {

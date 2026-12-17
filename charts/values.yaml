@@ -88,6 +88,7 @@ yunikorn:
 # for exercising the HTTP layer, and is not a deployable setting.
 cache: hbase
 
+cacheTableName: env_dna_vsearch_hits
 #Configuration for hbase cache. All three are required when cache is hbase:
 #the chart refuses to render without them, because an empty value would be used
 #as the host rather than falling back to a default.
@@ -98,7 +99,6 @@ cache: hbase
 hbase: 
   url:
   port:
-  table: prod_dna_vsearch_hits
 
 #Configuration for dragonfly cache
 dragonfly:

@@ -5,19 +5,17 @@ metadata:
   namespace: {{ .Release.Namespace }}
 data:
   PORT: {{ .Values.service.port | quote}}
-  DB_NAME: {{ .Values.dbName | quote}}
+  CACHE_TABLE_NAME: {{ .Values.cacheTableName | quote}}
   CACHE: {{ .Values.cache | quote}}
   {{- if eq .Values.cache "hbase" }}
   {{- /* An empty value is worse than a missing one: the service falls back to a
          default only when the variable is unset, so "" would be used as the host. */}}
   HBASE_URL: {{ required "hbase.url is required when cache is hbase" .Values.hbase.url | quote }}
   HBASE_PORT: {{ required "hbase.port is required when cache is hbase" .Values.hbase.port | quote }}
-  HBASE_TABLE: {{ required "hbase.table is required when cache is hbase" .Values.hbase.table | quote }}
   {{- end }}
   {{- if eq .Values.cache "dragonfly" }}
   DRAGONFLY_URL: {{ .Values.dragonfly.url | quote }}
   DRAGONFLY_PORT: {{ .Values.dragonfly.port | quote }}
   {{- end }}
-  REFERENCE_DB_VERSION: {{ required "referenceDbVersion is required: it versions the cache" .Values.referenceDbVersion | quote }}
   CACHE_TIMEOUT_MS: {{ .Values.cacheTimeoutMs | quote }}
   SHUTDOWN_TIMEOUT_MS: {{ .Values.shutdownTimeoutMs | quote }}
