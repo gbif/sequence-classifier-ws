@@ -68,7 +68,7 @@ function pickBestMatch(queryId, matches, cfg) {
   // One species among the tied hits: the identification is as deep as it looks.
   if (species.size <= 1) return ranked;
 
-  const consensus = consensusOf(tied, cfg.rankOrder);
+  const consensus = consensusOf(tied, cfg.rankOrder, cfg.kingdomAliases);
   if (!consensus || consensus.rank === 'species') return ranked;
 
   return [consensusMatch(ranked[0], consensus, tied, species, cfg), ...ranked];
@@ -130,12 +130,37 @@ function differences(m) {
  * order empty, while BOLD fills kingdom down to species but leaves domain empty.
  * A rule that stopped at the first rank without a unanimous value would stop at
  * the first of those gaps and demote everything to domain.
+ *
+ * `kingdom` is compared through kingdomAliases, because the sources use at least
+ * four vocabularies for it and a difference of words is not a disagreement about
+ * the taxon: UNITE writes Metazoa where BOLD writes Animalia, PR2 writes
+ * Archaeplastida where others write Plantae. Without the translation the walk
+ * breaks at kingdom and a call that every source agreed on down to genus is
+ * published as its domain -- seven ranks given up over spelling. The floors and
+ * the gene-priority lookup already translate; this did not, which is the whole
+ * of the bug.
+ *
+ * Only comparison is translated, and only when the raw values disagree. Where
+ * the sources already agree their own word is kept, so this cannot quietly
+ * rewrite a kingdom that was never in dispute.
+ *
+ * It does NOT resolve a kingdom that has no single right answer. PR2's Obazoa
+ * spans animals, fungi and protists and is deliberately absent from the map, so
+ * Obazoa against Animalia still breaks here. That case needs a decision about
+ * what to do when sources genuinely disagree above ranks they agree on, not
+ * another alias.
  */
-function consensusOf(members, rankOrder) {
+function consensusOf(members, rankOrder, kingdomAliases) {
   let deepest = null;
   const agreed = {};                   // every rank down to the consensus
   for (const rank of rankOrder) {
-    const values = distinct(members, rank);
+    let values = distinct(members, rank);
+    if (values.size > 1 && rank === 'kingdom') {
+      const canonical = new Set(
+        [...values].map((v) => canonicalKingdom(v, kingdomAliases))
+      );
+      if (canonical.size === 1) values = canonical;
+    }
     if (values.size === 1) {
       agreed[rank] = [...values][0];
       deepest = { rank, name: [...values][0] };
@@ -479,7 +504,7 @@ function compileClassification(perSequence, cfg) {
 
   if (cfg.multiSequence.rule === 'priority-then-demote'
       && ordered.length > 1 && speciesAcross.size > 1) {
-    const consensus = consensusOf(winners, cfg.rankOrder);
+    const consensus = consensusOf(winners, cfg.rankOrder, cfg.kingdomAliases);
     if (consensus && consensus.rank !== 'species') {
       best = consensusMatch(best, consensus, winners, speciesAcross, cfg);
       demotedTo = consensus;
